@@ -1,0 +1,221 @@
+﻿{
+  "Id": "f14f51b7712c40be87e8774446988034",
+  "Name": "Сбор_контактов_через_Яндекс",
+  "Description": "Поиск сайтов в Яндекс, сбор контактов найденных сайтов",
+  "Version": "1.0",
+  "Settings": [
+    {
+      "Id": "base_folder",
+      "Type": "folder",
+      "Label": "Папка для файлов (куда сохранять файлы)",
+      "Default": "C:\\Users\\vipvo\\OneDrive\\Рабочий стол\\Контакты",
+      "Required": true,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "contacts_file",
+      "Type": "file_save",
+      "Label": "CSV-файл контактов (куда сохранять все контакты)",
+      "Default": "C:\\Users\\vipvo\\OneDrive\\Рабочий стол\\Контакты\\Услуги контакты 2026.csv",
+      "Required": true,
+      "Filters": "CSV|.csv|Все файлы|.",
+      "Options": []
+    },
+    {
+      "Id": "done_queries_file",
+      "Type": "file_save",
+      "Label": "Файл пройденных запросов (сохранение для продолжения парсинга)",
+      "Default": "C:\\Users\\vipvo\\OneDrive\\Рабочий стол\\Контакты\\пройденные запросы по сбору контактов услуг.txt",
+      "Required": true,
+      "Filters": "Текст|.txt|Все файлы|.",
+      "Options": []
+    },
+    {
+      "Id": "base_emails_file",
+      "Type": "file_save",
+      "Label": "Файл email на базовых доменах (в этот файл сохраняются email только на указанных доменах)",
+      "Default": "C:\\Users\\vipvo\\OneDrive\\Рабочий стол\\Контакты\\Услуги почты на базовых доменах.txt",
+      "Required": true,
+      "Filters": "Текст|.txt|Все файлы|.",
+      "Options": []
+    },
+    {
+      "Id": "telegram_file",
+      "Type": "file_save",
+      "Label": "Файл Telegram (куда сохранять телеграм адреса)",
+      "Default": "C:\\Users\\vipvo\\OneDrive\\Рабочий стол\\Контакты\\telegram услуги.txt",
+      "Required": true,
+      "Filters": "Текст|.txt|Все файлы|.",
+      "Options": []
+    },
+    {
+      "Id": "queries_file",
+      "Type": "file_open",
+      "Label": "Файл запросов (формат: рубрика;запрос . Каждый значение с новой строки.",
+      "Default": "C:\\Users\\vipvo\\OneDrive\\Рабочий стол\\Контакты\\все запросы Услуги.txt",
+      "Required": true,
+      "Filters": "Текст|.txt|Все файлы|.",
+      "Options": []
+    },
+    {
+      "Id": "cities_file",
+      "Type": "file_open",
+      "Label": "Файл городов (для подстановки к запросам, каждый город с новой строки)",
+      "Default": "C:\\Users\\vipvo\\OneDrive\\Рабочий стол\\Контакты\\города РФ.txt",
+      "Required": false,
+      "Filters": "Текст|.txt|Все файлы|.",
+      "Options": []
+    },
+    {
+      "Id": "proxy_file",
+      "Type": "file_open",
+      "Label": "Файл прокси (формат: http://login:password@ip:port , каждая прокси с новой строки)",
+      "Default": "C:\\Users\\vipvo\\OneDrive\\Рабочий стол\\Контакты\\proxy.txt",
+      "Required": false,
+      "Filters": "Текст|.txt|Все файлы|.*",
+      "Options": []
+    },
+    {
+      "Id": "target_contacts",
+      "Type": "number",
+      "Label": "Цель по количеству контактов",
+      "Default": "10000",
+      "Required": true,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "thread_count",
+      "Type": "number",
+      "Label": "Количество потоков",
+      "Default": "20",
+      "Required": true,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "max_pages",
+      "Type": "number",
+      "Label": "Страницы выдачи (1..N)",
+      "Default": "6",
+      "Required": true,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "restart_every",
+      "Type": "number",
+      "Label": "Пересоздавать браузер каждые N загрузок Яндекса",
+      "Default": "10",
+      "Required": true,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "base_email_domains",
+      "Type": "multiline",
+      "Label": "Базовые домены email (по одному на строку)",
+      "Default": "yandex.ru\nmail.ru\nbk.ru\nlist.ru\ninbox.ru\ngmail.com",
+      "Required": false,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "yandex_region",
+      "Type": "text",
+      "Label": "Регион Яндекс (lr)",
+      "Default": "213",
+      "Required": false,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "user_agent",
+      "Type": "text",
+      "Label": "User-Agent для WebClient",
+      "Default": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      "Required": false,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "exclude_domains",
+      "Type": "multiline",
+      "Label": "Исключаемые домены (по одному на строку)",
+      "Default": "yandex\n2gis\navito\nuslugi.yandex\ngoogle\nmail.ru",
+      "Required": false,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "exclude_email_substrings",
+      "Type": "multiline",
+      "Label": "Исключаемые подстроки в email",
+      "Default": ".png\n.jpg\n.gif\n.svg\n.css\n.js\nexample\nsentry\nwixpress",
+      "Required": false,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "contact_link_keywords",
+      "Type": "multiline",
+      "Label": "Ключевые слова для страниц контактов",
+      "Default": "contact\nkontakt\nabout\no-nas\no-kompanii",
+      "Required": false,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "max_phones_per_site",
+      "Type": "number",
+      "Label": "Максимум телефонов с сайта",
+      "Default": "3",
+      "Required": false,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "max_telegram_per_site",
+      "Type": "number",
+      "Label": "Максимум Telegram с сайта",
+      "Default": "1",
+      "Required": false,
+      "Filters": "",
+      "Options": []
+    },
+    {
+      "Id": "__source_code__",
+      "Type": "hidden",
+      "Label": "Исходный код",
+      "Default": "// ============================================================\n//  НАСТРОЙКИ\n// ============================================================\nstring baseFolder = vars.ContainsKey(\"base_folder\")\n    ? vars[\"base_folder\"] : \"\";\n\nstring contactsFileName = vars.ContainsKey(\"contacts_file\")\n    ? vars[\"contacts_file\"] : \"\";\n\nstring doneQueriesFileName = vars.ContainsKey(\"done_queries_file\")\n    ? vars[\"done_queries_file\"] : \"\";\n\nstring baseEmailsFileName = vars.ContainsKey(\"base_emails_file\")\n    ? vars[\"base_emails_file\"] : \"\";\n\nstring telegramFileName = vars.ContainsKey(\"telegram_file\")\n    ? vars[\"telegram_file\"] : \"\";\n\nstring queriesFileName = vars.ContainsKey(\"queries_file\")\n    ? vars[\"queries_file\"] : \"\";\n\nstring citiesFileName = vars.ContainsKey(\"cities_file\")\n    ? vars[\"cities_file\"] : \"\";\n\nstring proxyFileName = vars.ContainsKey(\"proxy_file\")\n    ? vars[\"proxy_file\"] : \"\";\n\nint targetContacts = 1000;\nif (vars.ContainsKey(\"target_contacts\"))\n    int.TryParse(vars[\"target_contacts\"], out targetContacts);\n\nint threadCount = 20;\nif (vars.ContainsKey(\"thread_count\"))\n    int.TryParse(vars[\"thread_count\"], out threadCount);\n\nint maxPages = 5;\nif (vars.ContainsKey(\"max_pages\"))\n    int.TryParse(vars[\"max_pages\"], out maxPages);\n\nint restartEvery = 10;\nif (vars.ContainsKey(\"restart_every\"))\n    int.TryParse(vars[\"restart_every\"], out restartEvery);\n\nint maxPhonesPerSite = 3;\nif (vars.ContainsKey(\"max_phones_per_site\"))\n    int.TryParse(vars[\"max_phones_per_site\"], out maxPhonesPerSite);\n\nint maxTelegramPerSite = 1;\nif (vars.ContainsKey(\"max_telegram_per_site\"))\n    int.TryParse(vars[\"max_telegram_per_site\"], out maxTelegramPerSite);\n\nstring yandexRegion = vars.ContainsKey(\"yandex_region\")\n    ? vars[\"yandex_region\"] : \"213\";\n\nstring userAgent = vars.ContainsKey(\"user_agent\")\n    ? vars[\"user_agent\"] : \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\";\n\nstring contactsFile = System.IO.Path.Combine(baseFolder, contactsFileName);\nstring doneQueriesFile = System.IO.Path.Combine(baseFolder, doneQueriesFileName);\nstring baseEmailsFile = System.IO.Path.Combine(baseFolder, baseEmailsFileName);\nstring telegramFile = System.IO.Path.Combine(baseFolder, telegramFileName);\nstring queriesFile = System.IO.Path.Combine(baseFolder, queriesFileName);\nstring citiesFile = System.IO.Path.Combine(baseFolder, citiesFileName);\nstring proxyFile = System.IO.Path.Combine(baseFolder, proxyFileName);\n\nSystem.IO.Directory.CreateDirectory(baseFolder);\n\n// ============================================================\n//  БАЗОВЫЕ ДОМЕНЫ EMAIL\n// ============================================================\nvar baseEmailDomains = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);\nif (vars.ContainsKey(\"base_email_domains\"))\n{\n    var rawDoms = vars[\"base_email_domains\"].Replace(\"\\r\", \"\").Split('\\n');\n    for (int i = 0; i < rawDoms.Length; i++)\n    {\n        var d = rawDoms[i].Trim();\n        if (d.Length > 0) baseEmailDomains.Add(d);\n    }\n}\nif (baseEmailDomains.Count == 0)\n{\n    baseEmailDomains.Add(\"yandex.ru\");\n    baseEmailDomains.Add(\"mail.ru\");\n    baseEmailDomains.Add(\"bk.ru\");\n    baseEmailDomains.Add(\"list.ru\");\n    baseEmailDomains.Add(\"inbox.ru\");\n    baseEmailDomains.Add(\"gmail.com\");\n}\n\n// ============================================================\n//  ИСКЛЮЧАЕМЫЕ ДОМЕНЫ\n// ============================================================\nvar excludeDomainsList = new System.Collections.Generic.List<string>();\nif (vars.ContainsKey(\"exclude_domains\"))\n{\n    var rawEx = vars[\"exclude_domains\"].Replace(\"\\r\", \"\").Split('\\n');\n    for (int i = 0; i < rawEx.Length; i++)\n    {\n        var d = rawEx[i].Trim().ToLower();\n        if (d.Length > 0) excludeDomainsList.Add(d);\n    }\n}\nif (excludeDomainsList.Count == 0)\n{\n    excludeDomainsList.Add(\"yandex\");\n    excludeDomainsList.Add(\"2gis\");\n    excludeDomainsList.Add(\"avito\");\n    excludeDomainsList.Add(\"uslugi.yandex\");\n    excludeDomainsList.Add(\"google\");\n    excludeDomainsList.Add(\"mail.ru\");\n}\n\n// ============================================================\n//  ИСКЛЮЧАЕМЫЕ ПОДСТРОКИ В EMAIL\n// ============================================================\nvar excludeEmailSubstrings = new System.Collections.Generic.List<string>();\nif (vars.ContainsKey(\"exclude_email_substrings\"))\n{\n    var rawEs = vars[\"exclude_email_substrings\"].Replace(\"\\r\", \"\").Split('\\n');\n    for (int i = 0; i < rawEs.Length; i++)\n    {\n        var d = rawEs[i].Trim().ToLower();\n        if (d.Length > 0) excludeEmailSubstrings.Add(d);\n    }\n}\nif (excludeEmailSubstrings.Count == 0)\n{\n    excludeEmailSubstrings.Add(\".png\");\n    excludeEmailSubstrings.Add(\".jpg\");\n    excludeEmailSubstrings.Add(\".gif\");\n    excludeEmailSubstrings.Add(\".svg\");\n    excludeEmailSubstrings.Add(\".css\");\n    excludeEmailSubstrings.Add(\".js\");\n    excludeEmailSubstrings.Add(\"example\");\n    excludeEmailSubstrings.Add(\"sentry\");\n    excludeEmailSubstrings.Add(\"wixpress\");\n}\n\n// ============================================================\n//  КЛЮЧЕВЫЕ СЛОВА ДЛЯ СТРАНИЦ КОНТАКТОВ\n// ============================================================\nvar contactLinkKeywords = new System.Collections.Generic.List<string>();\nif (vars.ContainsKey(\"contact_link_keywords\"))\n{\n    var rawCl = vars[\"contact_link_keywords\"].Replace(\"\\r\", \"\").Split('\\n');\n    for (int i = 0; i < rawCl.Length; i++)\n    {\n        var d = rawCl[i].Trim();\n        if (d.Length > 0) contactLinkKeywords.Add(d);\n    }\n}\nif (contactLinkKeywords.Count == 0)\n{\n    contactLinkKeywords.Add(\"contact\");\n    contactLinkKeywords.Add(\"kontakt\");\n    contactLinkKeywords.Add(\"about\");\n    contactLinkKeywords.Add(\"o-nas\");\n    contactLinkKeywords.Add(\"o-kompanii\");\n}\n\n// ============================================================\n//  ГОРОДА\n// ============================================================\nvar cities = new System.Collections.Generic.List<string>();\nif (System.IO.File.Exists(citiesFile))\n{\n    var cityLines = System.IO.File.ReadAllLines(citiesFile, System.Text.Encoding.UTF8);\n    for (int i = 0; i < cityLines.Length; i++)\n    {\n        var c = cityLines[i].Trim();\n        if (c.Length > 0) cities.Add(c);\n    }\n}\nif (cities.Count == 0)\n{\n    cities.Add(\"Москва\");\n    cities.Add(\"Санкт-Петербург\");\n}\nlog(\"Загружено городов: \" + cities.Count);\n\n// ============================================================\n//  ЗАПРОСЫ\n// ============================================================\nvar queries = new System.Collections.Generic.List<string>();\nif (System.IO.File.Exists(queriesFile))\n{\n    var qLines = System.IO.File.ReadAllLines(queriesFile, System.Text.Encoding.UTF8);\n    for (int i = 0; i < qLines.Length; i++)\n    {\n        var line = qLines[i].Trim();\n        if (line.Length == 0) continue;\n        var parts = line.Split(';');\n        if (parts.Length >= 2)\n        {\n            var q = parts[1].Trim();\n            if (q.Length > 0) queries.Add(q);\n        }\n    }\n}\nlog(\"Загружено запросов: \" + queries.Count);\nif (queries.Count == 0)\n{\n    if (ctx.HideProgressAction != null) ctx.HideProgressAction();\n    return \"ERROR: нет запросов в файле \" + queriesFile;\n}\n\n// ============================================================\n//  ПРОЙДЕННЫЕ ЗАПРОСЫ\n// ============================================================\nvar doneQueries = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);\nif (System.IO.File.Exists(doneQueriesFile))\n{\n    var pLines = System.IO.File.ReadAllLines(doneQueriesFile, System.Text.Encoding.UTF8);\n    for (int i = 0; i < pLines.Length; i++)\n    {\n        var t = pLines[i].Trim();\n        if (t.Length > 0) doneQueries.Add(t);\n    }\n}\nlog(\"Пройденных запросов: \" + doneQueries.Count);\n\n// ============================================================\n//  УЖЕ СОБРАННЫЕ ДОМЕНЫ\n// ============================================================\nvar existingDomains = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);\nif (System.IO.File.Exists(contactsFile))\n{\n    var csvLines = System.IO.File.ReadAllLines(contactsFile, System.Text.Encoding.UTF8);\n    for (int i = 1; i < csvLines.Length; i++)\n    {\n        var line = csvLines[i].Trim();\n        if (line.Length == 0) continue;\n        var parts = line.Split(';');\n        if (parts.Length >= 4)\n        {\n            var d = parts[3].Trim().ToLower();\n            if (d.Length > 0) existingDomains.Add(d);\n        }\n    }\n}\nlog(\"Существующих доменов в CSV: \" + existingDomains.Count);\n\n// ============================================================\n//  УЖЕ НАЙДЕННЫЕ EMAIL\n// ============================================================\nvar existingBaseEmails = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);\nif (System.IO.File.Exists(baseEmailsFile))\n{\n    var bLines = System.IO.File.ReadAllLines(baseEmailsFile, System.Text.Encoding.UTF8);\n    for (int i = 0; i < bLines.Length; i++)\n    {\n        var t = bLines[i].Trim().ToLower();\n        if (t.Length > 0) existingBaseEmails.Add(t);\n    }\n}\n\n// ============================================================\n//  УЖЕ НАЙДЕННЫЕ TELEGRAM\n// ============================================================\nvar existingTgs = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);\nif (System.IO.File.Exists(telegramFile))\n{\n    var tLines = System.IO.File.ReadAllLines(telegramFile, System.Text.Encoding.UTF8);\n    for (int i = 0; i < tLines.Length; i++)\n    {\n        var t = tLines[i].Trim().ToLower();\n        if (t.Length > 0) existingTgs.Add(t);\n    }\n}\n\n// ============================================================\n//  ПРОКСИ\n// ============================================================\nvar proxies = new System.Collections.Generic.List<string>();\nif (System.IO.File.Exists(proxyFile))\n{\n    var prLines = System.IO.File.ReadAllLines(proxyFile, System.Text.Encoding.UTF8);\n    for (int i = 0; i < prLines.Length; i++)\n    {\n        var t = prLines[i].Trim();\n        if (t.Length > 0 && t.StartsWith(\"http\")) proxies.Add(t);\n    }\n}\nlog(\"Загружено прокси: \" + proxies.Count);\n\n// ============================================================\n//  ПЕРЕМЕШИВАЕМ ЗАПРОСЫ\n// ============================================================\nvar rnd = new System.Random();\nvar shuffledQueries = new System.Collections.Generic.List<string>(queries);\nfor (int i = shuffledQueries.Count - 1; i > 0; i--)\n{\n    int j = rnd.Next(i + 1);\n    var tmp = shuffledQueries[i];\n    shuffledQueries[i] = shuffledQueries[j];\n    shuffledQueries[j] = tmp;\n}\n\nvar queriesToProcess = new System.Collections.Generic.List<string>();\nforeach (var q in shuffledQueries)\n{\n    if (doneQueries.Contains(q)) continue;\n    queriesToProcess.Add(q);\n}\nlog(\"Запросов к обработке: \" + queriesToProcess.Count);\n\nif (queriesToProcess.Count == 0)\n{\n    if (ctx.HideProgressAction != null) ctx.HideProgressAction();\n    return \"Все запросы уже пройдены\";\n}\n\n// ============================================================\n//  ПОДГОТОВКА ПОТОКОВ\n// ============================================================\nvar collectedCount = 0;\nvar processedQueries = 0;\n\nint actualThreads = threadCount;\nif (ctx.MaxThreadInstances < actualThreads) actualThreads = ctx.MaxThreadInstances;\n\nvar threads = new System.Collections.Generic.List<BrowserSession>();\ntry\n{\n    threads = ctx.Factory.CreateThreadInstances(actualThreads, proxies.Count > 0 ? proxies : null);\n}\ncatch (Exception exTh)\n{\n    log(\"Ошибка создания потоков: \" + exTh.Message);\n    if (ctx.HideProgressAction != null) ctx.HideProgressAction();\n    return \"ERROR: не удалось создать потоки: \" + exTh.Message;\n}\n\nlog(\"Создано потоков: \" + threads.Count);\nif (ctx.SetProgressAction != null)\n    ctx.SetProgressAction(0, targetContacts, \"Сбор контактов: 0 / \" + targetContacts);\n\nvar resultsLock = new object();\nvar pairLock = new object();\nvar stopFlag = false;\nvar queryIndex = 0;\n\n// ============================================================\n//  WORKER\n// ============================================================\nSystem.Action<int> worker = null;\nworker = (threadIdx) =>\n{\n    var thread = threads[threadIdx];\n    var yandexLoads = 0;\n\n    while (true)\n    {\n        try { ctx.Cancel.ThrowIfCancellationRequested(); }\n        catch { lock (pairLock) { stopFlag = true; } break; }\n\n        lock (pairLock) { if (stopFlag) break; }\n\n        int currentIdx = -1;\n        lock (pairLock)\n        {\n            if (stopFlag) break;\n            if (collectedCount >= targetContacts || queryIndex >= queriesToProcess.Count)\n            {\n                stopFlag = true;\n                break;\n            }\n            currentIdx = queryIndex;\n            queryIndex++;\n        }\n\n        var q = queriesToProcess[currentIdx];\n        var city = cities[rnd.Next(cities.Count)];\n\n        try\n        {\n            // Пересоздание браузера\n            if (thread == null || !thread.IsBrowserAlive)\n            {\n                log(\"Поток \" + threadIdx + \": браузер мёртв, пересоздаю...\");\n                try { ctx.Factory.CloseThreadInstance(threadIdx + 1); } catch { }\n                wait(2);\n                var proxy = proxies.Count > 0 ? proxies[threadIdx % proxies.Count] : null;\n                thread = ctx.Factory.GetOrCreateThreadInstance(threadIdx + 1, null, proxy);\n                if (thread == null || !thread.IsBrowserAlive)\n                {\n                    log(\"Поток \" + threadIdx + \": не удалось пересоздать браузер\");\n                    lock (pairLock) { queryIndex--; }\n                    continue;\n                }\n            }\n\n            // Перезапуск после N загрузок\n            if (yandexLoads > 0 && yandexLoads % restartEvery == 0)\n            {\n                log(\"Поток \" + threadIdx + \": перезапуск браузера после \" + yandexLoads + \" загрузок\");\n                try { ctx.Factory.CloseThreadInstance(threadIdx + 1); } catch { }\n                wait(3);\n                var proxy = proxies.Count > 0 ? proxies[threadIdx % proxies.Count] : null;\n                thread = ctx.Factory.GetOrCreateThreadInstance(threadIdx + 1, null, proxy);\n                if (thread == null || !thread.IsBrowserAlive)\n                {\n                    log(\"Поток \" + threadIdx + \": браузер не перезапустился\");\n                    continue;\n                }\n            }\n\n            for (int page = 1; page <= maxPages; page++)\n            {\n                if (collectedCount >= targetContacts) break;\n                try { ctx.Cancel.ThrowIfCancellationRequested(); }\n                catch { lock (pairLock) { stopFlag = true; } break; }\n\n                var searchUrl = \"https://yandex.ru/search/?text=\"\n                    + System.Uri.EscapeDataString(q + \" \" + city)\n                    + \"&lr=\" + yandexRegion + \"&p=\" + page;\n\n                try { thread.Navigate(searchUrl); }\n                catch (Exception exNav)\n                {\n                    log(\"Поток \" + threadIdx + \": navigate error: \" + exNav.Message);\n                    continue;\n                }\n                yandexLoads++;\n                wait(3);\n\n                var pageHtml = thread.PageHtml;\n                if (string.IsNullOrEmpty(pageHtml)) continue;\n\n                // ============================================================\n                //  ПАРСИНГ ССЫЛОК ЯНДЕКСА (ОСНОВНОЙ ВАРИАНТ)\n                // ============================================================\n                var linkMatches = System.Text.RegularExpressions.Regex.Matches(\n                    pageHtml,\n                    @\"href=\"\"(https?://[^\"\"]+)\"\"[^>]*class=\"\"[^\"\"]*OrganicTitle-Link[^\"\"]*\"\"\");\n\n                var pageLinks = new System.Collections.Generic.List<string>();\n\n                foreach (System.Text.RegularExpressions.Match m in linkMatches)\n                {\n                    var href = m.Groups[1].Value;\n                    bool skip = false;\n                    for (int ed = 0; ed < excludeDomainsList.Count; ed++)\n                    {\n                        if (href.IndexOf(excludeDomainsList[ed], System.StringComparison.OrdinalIgnoreCase) >= 0)\n                        {\n                            skip = true;\n                            break;\n                        }\n                    }\n                    if (skip) continue;\n\n                    try\n                    {\n                        var uri = new System.Uri(href);\n                        var domain = uri.Host.ToLower().Replace(\"www.\", \"\");\n                        if (!existingDomains.Contains(domain) && !pageLinks.Contains(href))\n                            pageLinks.Add(href);\n                    }\n                    catch { }\n                }\n\n                // ============================================================\n                //  ПАРСИНГ ССЫЛОК (РЕЗЕРВНЫЙ ВАРИАНТ)\n                // ============================================================\n                if (pageLinks.Count == 0)\n                {\n                    var altMatches = System.Text.RegularExpressions.Regex.Matches(\n                        pageHtml,\n                        @\"<a[^>]+href=\"\"(https?://[^\"\"]+)\"\"[^>]*>\");\n\n                    foreach (System.Text.RegularExpressions.Match m in altMatches)\n                    {\n                        var href = m.Groups[1].Value;\n                        bool skip = false;\n                        for (int ed = 0; ed < excludeDomainsList.Count; ed++)\n                        {\n                            if (href.IndexOf(excludeDomainsList[ed], System.StringComparison.OrdinalIgnoreCase) >= 0)\n                            {\n                                skip = true;\n                                break;\n                            }\n                        }\n                        if (skip) continue;\n\n                        try\n                        {\n                            var uri = new System.Uri(href);\n                            var domain = uri.Host.ToLower().Replace(\"www.\", \"\");\n                            if (!existingDomains.Contains(domain) && !pageLinks.Contains(href))\n                                pageLinks.Add(href);\n                        }\n                        catch { }\n                    }\n                }\n\n                log(\"Поток \" + threadIdx + \": '\" + q + \" \" + city + \"' стр.\" + page + \", ссылок: \" + pageLinks.Count);\n\n                // ============================================================\n                //  ОБРАБОТКА КАЖДОЙ ССЫЛКИ\n                // ============================================================\n                for (int li = 0; li < pageLinks.Count; li++)\n                {\n                    if (collectedCount >= targetContacts) break;\n                    try { ctx.Cancel.ThrowIfCancellationRequested(); }\n                    catch { lock (pairLock) { stopFlag = true; } break; }\n\n                    var siteUrl = pageLinks[li];\n                    string domain = \"\";\n                    try { domain = new System.Uri(siteUrl).Host.ToLower().Replace(\"www.\", \"\"); }\n                    catch { continue; }\n\n                    bool alreadyExists = false;\n                    lock (resultsLock) { alreadyExists = existingDomains.Contains(domain); }\n                    if (alreadyExists) continue;\n\n                    string email = \"\";\n                    string phones = \"\";\n                    string tg = \"\";\n\n                    try\n                    {\n                        using (var wc = new System.Net.WebClient())\n                        {\n                            wc.Encoding = System.Text.Encoding.UTF8;\n                            wc.Headers.Add(\"User-Agent\", userAgent);\n                            wc.Headers.Add(\"Accept\", \"text/html,application/xhtml+xml\");\n                            var htmlContent = wc.DownloadString(siteUrl);\n\n                            // ----- EMAIL -----\n                            var emailMatches = System.Text.RegularExpressions.Regex.Matches(\n                                htmlContent,\n                                @\"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}\");\n\n                            var emailList = new System.Collections.Generic.List<string>();\n                            foreach (System.Text.RegularExpressions.Match m in emailMatches)\n                            {\n                                var e = m.Value.ToLower();\n                                bool eSkip = false;\n                                for (int es = 0; es < excludeEmailSubstrings.Count; es++)\n                                {\n                                    if (e.IndexOf(excludeEmailSubstrings[es]) >= 0)\n                                    {\n                                        eSkip = true;\n                                        break;\n                                    }\n                                }\n                                if (eSkip) continue;\n                                if (!emailList.Contains(e)) emailList.Add(e);\n                            }\n                            if (emailList.Count > 0) email = emailList[0];\n\n                            // ----- EMAIL СО СТРАНИЦЫ КОНТАКТОВ -----\n                            if (string.IsNullOrEmpty(email))\n                            {\n                                var contactPattern = @\"href=\"\"([^\"\"](?:\"\n                                    + string.Join(\"|\", contactLinkKeywords.ToArray())\n                                    + @\")[^\"\"])\"\"\";\n\n                                var contactMatch = System.Text.RegularExpressions.Regex.Match(\n                                    htmlContent,\n                                    contactPattern,\n                                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);\n\n                                if (contactMatch.Success)\n                                {\n                                    var contactUrl = contactMatch.Groups[1].Value;\n                                    if (contactUrl.StartsWith(\"/\"))\n                                    {\n                                        try { contactUrl = new System.Uri(new System.Uri(siteUrl), contactUrl).ToString(); }\n                                        catch { contactUrl = \"\"; }\n                                    }\n\n                                    if (contactUrl.StartsWith(\"http\"))\n                                    {\n                                        try\n                                        {\n                                            var cHtml = wc.DownloadString(contactUrl);\n                                            var cEmails = System.Text.RegularExpressions.Regex.Matches(\n                                                cHtml,\n                                                @\"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}\");\n\n                                            foreach (System.Text.RegularExpressions.Match m in cEmails)\n                                            {\n                                                var e = m.Value.ToLower();\n                                                bool eSkip2 = false;\n                                                for (int es = 0; es < excludeEmailSubstrings.Count; es++)\n                                                {\n                                                    if (e.IndexOf(excludeEmailSubstrings[es]) >= 0)\n                                                    {\n                                                        eSkip2 = true;\n                                                        break;\n                                                    }\n                                                }\n                                                if (eSkip2) continue;\n                                                email = e;\n                                                break;\n                                            }\n                                        }\n                                        catch { }\n                                    }\n                                }\n                            }\n\n                            // ----- ТЕЛЕФОНЫ -----\n                            var phoneMatches = System.Text.RegularExpressions.Regex.Matches(\n                                htmlContent,\n                                @\"(?:\\+7|8)[\\s\\-\\(\\)]*\\d{3}[\\s\\-\\(\\)]*\\d{3}[\\s\\-]*\\d{2}[\\s\\-]*\\d{2}\");\n\n                            var phoneList = new System.Collections.Generic.List<string>();\n                            foreach (System.Text.RegularExpressions.Match m in phoneMatches)\n                            {\n                                var p = System.Text.RegularExpressions.Regex.Replace(\n                                    m.Value, @\"\\s+\", \" \").Trim();\n\n                                if (!phoneList.Contains(p)) phoneList.Add(p);\n                                if (phoneList.Count >= maxPhonesPerSite) break;\n                            }\n                            if (phoneList.Count > 0)\n                                phones = string.Join(\", \", phoneList.ToArray());\n\n                            // ----- TELEGRAM -----\n                            var tgMatches = System.Text.RegularExpressions.Regex.Matches(\n                                htmlContent,\n                                @\"(?:t\\.me|telegram\\.me)/[a-zA-Z0-9_]+\");\n\n                            var tgList = new System.Collections.Generic.List<string>();\n                            foreach (System.Text.RegularExpressions.Match m in tgMatches)\n                            {\n                                var t = m.Value;\n                                if (t.IndexOf(\"share\") >= 0 || t.IndexOf(\"joinchat\") >= 0) continue;\n                                if (!tgList.Contains(t)) tgList.Add(t);\n                                if (tgList.Count >= maxTelegramPerSite) break;\n                            }\n                            if (tgList.Count > 0) tg = tgList[0];\n                        }\n                    }\n                    catch (Exception exSite)\n                    {\n                        log(\"Поток \" + threadIdx + \": ошибка \" + domain + \": \" + exSite.Message);\n                    }\n\n                    if (string.IsNullOrEmpty(email) &&\n                        string.IsNullOrEmpty(phones) &&\n                        string.IsNullOrEmpty(tg))\n                    {\n                        log(\"Поток \" + threadIdx + \": \" + domain + \" — контактов нет\");\n                        continue;\n                    }\n\n                    bool added = false;\n                    lock (resultsLock)\n                    {\n                        if (!existingDomains.Contains(domain))\n                        {\n                            existingDomains.Add(domain);\n                            added = true;\n                        }\n                    }\n                    if (!added) continue;\n\n                    // ----- ЗАПИСЬ В CSV -----\n                    var csvLine = q + \";\" + city + \";\" + page + \";\" + domain + \";\" +\n                                  email + \";\" + phones + \";\" + tg + \";\" + siteUrl;\n\n                    System.IO.File.AppendAllText(\n                        contactsFile,\n                        csvLine + System.Environment.NewLine,\n                        System.Text.Encoding.UTF8);\n\n                    // ----- EMAIL НА БАЗОВЫХ ДОМЕНАХ -----\n                    if (!string.IsNullOrEmpty(email))\n                    {\n                        var emailDomain = email.Substring(email.IndexOf(\"@\") + 1).ToLower();\n                        lock (resultsLock)\n                        {\n                            if (baseEmailDomains.Contains(emailDomain) &&\n                                !existingBaseEmails.Contains(email))\n                            {\n                                System.IO.File.AppendAllText(\n                                    baseEmailsFile,\n                                    email + System.Environment.NewLine,\n                                    System.Text.Encoding.UTF8);\n                                existingBaseEmails.Add(email);\n                            }\n                        }\n                    }\n\n                    // ----- TELEGRAM -----\n                    if (!string.IsNullOrEmpty(tg))\n                    {\n                        lock (resultsLock)\n                        {\n                            if (!existingTgs.Contains(tg.ToLower()))\n                            {\n                                System.IO.File.AppendAllText(\n                                    telegramFile,\n                                    tg + System.Environment.NewLine,\n                                    System.Text.Encoding.UTF8);\n                                existingTgs.Add(tg.ToLower());\n                            }\n                        }\n                    }\n\n                    int newCount = 0;\n                    lock (resultsLock) { collectedCount++; newCount = collectedCount; }\n                    if (ctx.SetProgressAction != null)\n                        ctx.SetProgressAction(newCount, targetContacts,\n                            \"Сбор: \" + newCount + \" / \" + targetContacts + \" | \" + domain);\n\n                    log(\"OK Поток \" + threadIdx + \": \" + domain\n                        + \" | email: \" + email\n                        + \" | tel: \" + phones\n                        + \" | tg: \" + tg\n                        + \" | всего: \" + newCount);\n                }\n            }\n\n            // ----- ОТМЕТКА ЗАПРОСА КАК ПРОЙДЕННОГО -----\n            lock (resultsLock)\n            {\n                if (!doneQueries.Contains(q))\n                {\n                    System.IO.File.AppendAllText(\n                        doneQueriesFile,\n                        q + System.Environment.NewLine,\n                        System.Text.Encoding.UTF8);\n                    doneQueries.Add(q);\n                }\n            }\n\n            lock (pairLock) { processedQueries++; }\n        }\n        catch (Exception exQ)\n        {\n            log(\"Поток \" + threadIdx + \": ошибка '\" + q + \"': \" + exQ.Message);\n        }\n    }\n};\n\n// ============================================================\n//  ЗАПУСК ПОТОКОВ\n// ============================================================\nvar tasks = new System.Collections.Generic.List<System.Threading.Tasks.Task>();\n\ntry\n{\n    for (int t = 0; t < threads.Count; t++)\n    {\n        var idx = t;\n        tasks.Add(System.Threading.Tasks.Task.Factory.StartNew(\n            () => worker(idx),\n            System.Threading.Tasks.TaskCreationOptions.LongRunning));\n    }\n\n    System.Threading.Tasks.Task.WaitAll(tasks.ToArray());\n}\ncatch (Exception exWait)\n{\n    log(\"Ошибка ожидания потоков: \" + exWait.Message);\n}\nfinally\n{\n    try\n    {\n        ctx.Factory.CloseAllThreadInstances();\n        log(\"Все потоковые браузеры закрыты\");\n    }\n    catch (Exception exClose)\n    {\n        log(\"Ошибка закрытия потоков: \" + exClose.Message);\n    }\n\n    try\n    {\n        if (ctx.SetProgressAction != null)\n            ctx.SetProgressAction(collectedCount, targetContacts,\n                \"Сбор завершён: \" + collectedCount);\n        if (ctx.HideProgressAction != null)\n            ctx.HideProgressAction();\n    }\n    catch { }\n}\n\nreturn \"Сбор завершён. Собрано: \" + collectedCount + \" из \" + targetContacts +\n       \". Обработано запросов: \" + processedQueries +\n       \". Всего запросов в файле пройдено: \" + doneQueries.Count;",
+      "Required": false,
+      "Filters": "",
+      "Options": []
+    }
+  ],
+  "Steps": [
+    {
+      "Action": "start_browser",
+      "args": {},
+      "Then": null,
+      "Else": null,
+      "Body": null
+    },
+    {
+      "Action": "csharp",
+      "args": {
+        "variable": "__source_code__"
+      },
+      "Then": null,
+      "Else": null,
+      "Body": null
+    }
+  ],
+  "RequiredProfile": "",
+  "UsesProxy": false,
+  "IsPacked": true,
+  "SourceCode": "",
+  "SourceLanguage": "csharp",
+  "PackedAt": "2026-09-19T14:18:15.6924962+03:00"
+}

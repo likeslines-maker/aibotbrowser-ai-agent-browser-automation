@@ -1,0 +1,916 @@
+﻿// ============================================================
+//  НАСТРОЙКИ
+// ============================================================
+string baseFolder = vars.ContainsKey("base_folder")
+    ? vars["base_folder"] : "";
+
+string contactsFileName = vars.ContainsKey("contacts_file")
+    ? vars["contacts_file"] : "";
+
+string doneQueriesFileName = vars.ContainsKey("done_queries_file")
+    ? vars["done_queries_file"] : "";
+
+string baseEmailsFileName = vars.ContainsKey("base_emails_file")
+    ? vars["base_emails_file"] : "";
+
+string telegramFileName = vars.ContainsKey("telegram_file")
+    ? vars["telegram_file"] : "";
+
+string queriesFileName = vars.ContainsKey("queries_file")
+    ? vars["queries_file"] : "";
+
+string citiesFileName = vars.ContainsKey("cities_file")
+    ? vars["cities_file"] : "";
+
+string proxyFileName = vars.ContainsKey("proxy_file")
+    ? vars["proxy_file"] : "";
+
+int targetContacts = 1000;
+if (vars.ContainsKey("target_contacts"))
+    int.TryParse(vars["target_contacts"], out targetContacts);
+
+int threadCount = 20;
+if (vars.ContainsKey("thread_count"))
+    int.TryParse(vars["thread_count"], out threadCount);
+
+int maxPages = 5;
+if (vars.ContainsKey("max_pages"))
+    int.TryParse(vars["max_pages"], out maxPages);
+
+int restartEvery = 10;
+if (vars.ContainsKey("restart_every"))
+    int.TryParse(vars["restart_every"], out restartEvery);
+
+int maxPhonesPerSite = 3;
+if (vars.ContainsKey("max_phones_per_site"))
+    int.TryParse(vars["max_phones_per_site"], out maxPhonesPerSite);
+
+int maxTelegramPerSite = 1;
+if (vars.ContainsKey("max_telegram_per_site"))
+    int.TryParse(vars["max_telegram_per_site"], out maxTelegramPerSite);
+
+string yandexRegion = vars.ContainsKey("yandex_region")
+    ? vars["yandex_region"] : "213";
+
+string userAgent = vars.ContainsKey("user_agent")
+    ? vars["user_agent"] : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
+
+string contactsFile = System.IO.Path.Combine(baseFolder, contactsFileName);
+string doneQueriesFile = System.IO.Path.Combine(baseFolder, doneQueriesFileName);
+string baseEmailsFile = System.IO.Path.Combine(baseFolder, baseEmailsFileName);
+string telegramFile = System.IO.Path.Combine(baseFolder, telegramFileName);
+string queriesFile = System.IO.Path.Combine(baseFolder, queriesFileName);
+string citiesFile = System.IO.Path.Combine(baseFolder, citiesFileName);
+string proxyFile = System.IO.Path.Combine(baseFolder, proxyFileName);
+
+System.IO.Directory.CreateDirectory(baseFolder);
+
+// ============================================================
+//  БАЗОВЫЕ ДОМЕНЫ EMAIL
+// ============================================================
+var baseEmailDomains = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+if (vars.ContainsKey("base_email_domains"))
+{
+    var rawDoms = vars["base_email_domains"].Replace("\r", "").Split('\n');
+    for (int i = 0; i < rawDoms.Length; i++)
+    {
+        var d = rawDoms[i].Trim();
+        if (d.Length > 0) baseEmailDomains.Add(d);
+    }
+}
+if (baseEmailDomains.Count == 0)
+{
+    baseEmailDomains.Add("yandex.ru");
+    baseEmailDomains.Add("mail.ru");
+    baseEmailDomains.Add("bk.ru");
+    baseEmailDomains.Add("list.ru");
+    baseEmailDomains.Add("inbox.ru");
+    baseEmailDomains.Add("gmail.com");
+}
+
+// ============================================================
+//  ИСКЛЮЧАЕМЫЕ ДОМЕНЫ
+// ============================================================
+var excludeDomainsList = new System.Collections.Generic.List<string>();
+if (vars.ContainsKey("exclude_domains"))
+{
+    var rawEx = vars["exclude_domains"].Replace("\r", "").Split('\n');
+    for (int i = 0; i < rawEx.Length; i++)
+    {
+        var d = rawEx[i].Trim().ToLower();
+        if (d.Length > 0) excludeDomainsList.Add(d);
+    }
+}
+if (excludeDomainsList.Count == 0)
+{
+    excludeDomainsList.Add("yandex");
+    excludeDomainsList.Add("2gis");
+    excludeDomainsList.Add("avito");
+    excludeDomainsList.Add("uslugi.yandex");
+    excludeDomainsList.Add("google");
+    excludeDomainsList.Add("mail.ru");
+}
+
+// ============================================================
+//  ИСКЛЮЧАЕМЫЕ ПОДСТРОКИ В EMAIL
+// ============================================================
+var excludeEmailSubstrings = new System.Collections.Generic.List<string>();
+if (vars.ContainsKey("exclude_email_substrings"))
+{
+    var rawEs = vars["exclude_email_substrings"].Replace("\r", "").Split('\n');
+    for (int i = 0; i < rawEs.Length; i++)
+    {
+        var d = rawEs[i].Trim().ToLower();
+        if (d.Length > 0) excludeEmailSubstrings.Add(d);
+    }
+}
+if (excludeEmailSubstrings.Count == 0)
+{
+    excludeEmailSubstrings.Add(".png");
+    excludeEmailSubstrings.Add(".jpg");
+    excludeEmailSubstrings.Add(".gif");
+    excludeEmailSubstrings.Add(".svg");
+    excludeEmailSubstrings.Add(".css");
+    excludeEmailSubstrings.Add(".js");
+    excludeEmailSubstrings.Add("example");
+    excludeEmailSubstrings.Add("sentry");
+    excludeEmailSubstrings.Add("wixpress");
+}
+
+// ============================================================
+//  КЛЮЧЕВЫЕ СЛОВА ДЛЯ СТРАНИЦ КОНТАКТОВ
+// ============================================================
+var contactLinkKeywords = new System.Collections.Generic.List<string>();
+if (vars.ContainsKey("contact_link_keywords"))
+{
+    var rawCl = vars["contact_link_keywords"].Replace("\r", "").Split('\n');
+    for (int i = 0; i < rawCl.Length; i++)
+    {
+        var d = rawCl[i].Trim();
+        if (d.Length > 0) contactLinkKeywords.Add(d);
+    }
+}
+if (contactLinkKeywords.Count == 0)
+{
+    contactLinkKeywords.Add("contact");
+    contactLinkKeywords.Add("kontakt");
+    contactLinkKeywords.Add("about");
+    contactLinkKeywords.Add("o-nas");
+    contactLinkKeywords.Add("o-kompanii");
+}
+
+// ============================================================
+//  ГОРОДА
+// ============================================================
+var cities = new System.Collections.Generic.List<string>();
+if (System.IO.File.Exists(citiesFile))
+{
+    var cityLines = System.IO.File.ReadAllLines(citiesFile, System.Text.Encoding.UTF8);
+    for (int i = 0; i < cityLines.Length; i++)
+    {
+        var c = cityLines[i].Trim();
+        if (c.Length > 0) cities.Add(c);
+    }
+}
+if (cities.Count == 0)
+{
+    cities.Add("Москва");
+    cities.Add("Санкт-Петербург");
+}
+log("Загружено городов: " + cities.Count);
+
+// ============================================================
+//  ЗАПРОСЫ
+// ============================================================
+var queries = new System.Collections.Generic.List<string>();
+if (System.IO.File.Exists(queriesFile))
+{
+    var qLines = System.IO.File.ReadAllLines(queriesFile, System.Text.Encoding.UTF8);
+    for (int i = 0; i < qLines.Length; i++)
+    {
+        var line = qLines[i].Trim();
+        if (line.Length == 0) continue;
+        var parts = line.Split(';');
+        if (parts.Length >= 2)
+        {
+            var q = parts[1].Trim();
+            if (q.Length > 0) queries.Add(q);
+        }
+    }
+}
+log("Загружено запросов: " + queries.Count);
+if (queries.Count == 0)
+{
+    if (ctx.HideProgressAction != null) ctx.HideProgressAction();
+    return "ERROR: нет запросов в файле " + queriesFile;
+}
+
+// ============================================================
+//  ПРОЙДЕННЫЕ ЗАПРОСЫ
+// ============================================================
+var doneQueries = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+if (System.IO.File.Exists(doneQueriesFile))
+{
+    var pLines = System.IO.File.ReadAllLines(doneQueriesFile, System.Text.Encoding.UTF8);
+    for (int i = 0; i < pLines.Length; i++)
+    {
+        var t = pLines[i].Trim();
+        if (t.Length > 0) doneQueries.Add(t);
+    }
+}
+log("Пройденных запросов: " + doneQueries.Count);
+
+// ============================================================
+//  УЖЕ СОБРАННЫЕ ДОМЕНЫ
+// ============================================================
+var existingDomains = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+if (System.IO.File.Exists(contactsFile))
+{
+    var csvLines = System.IO.File.ReadAllLines(contactsFile, System.Text.Encoding.UTF8);
+    for (int i = 1; i < csvLines.Length; i++)
+    {
+        var line = csvLines[i].Trim();
+        if (line.Length == 0) continue;
+        var parts = line.Split(';');
+        if (parts.Length >= 4)
+        {
+            var d = parts[3].Trim().ToLower();
+            if (d.Length > 0) existingDomains.Add(d);
+        }
+    }
+}
+log("Существующих доменов в CSV: " + existingDomains.Count);
+
+// ============================================================
+//  УЖЕ НАЙДЕННЫЕ EMAIL
+// ============================================================
+var existingBaseEmails = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+if (System.IO.File.Exists(baseEmailsFile))
+{
+    var bLines = System.IO.File.ReadAllLines(baseEmailsFile, System.Text.Encoding.UTF8);
+    for (int i = 0; i < bLines.Length; i++)
+    {
+        var t = bLines[i].Trim().ToLower();
+        if (t.Length > 0) existingBaseEmails.Add(t);
+    }
+}
+
+// ============================================================
+//  УЖЕ НАЙДЕННЫЕ TELEGRAM
+// ============================================================
+var existingTgs = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+if (System.IO.File.Exists(telegramFile))
+{
+    var tLines = System.IO.File.ReadAllLines(telegramFile, System.Text.Encoding.UTF8);
+    for (int i = 0; i < tLines.Length; i++)
+    {
+        var t = tLines[i].Trim().ToLower();
+        if (t.Length > 0) existingTgs.Add(t);
+    }
+}
+
+// ============================================================
+//  ПРОКСИ
+// ============================================================
+var proxies = new System.Collections.Generic.List<string>();
+if (System.IO.File.Exists(proxyFile))
+{
+    var prLines = System.IO.File.ReadAllLines(proxyFile, System.Text.Encoding.UTF8);
+    for (int i = 0; i < prLines.Length; i++)
+    {
+        var t = prLines[i].Trim();
+        if (t.Length > 0 && t.StartsWith("http")) proxies.Add(t);
+    }
+}
+log("Загружено прокси: " + proxies.Count);
+
+// ============================================================
+//  ПЕРЕМЕШИВАЕМ ЗАПРОСЫ
+// ============================================================
+var rnd = new System.Random();
+var shuffledQueries = new System.Collections.Generic.List<string>(queries);
+for (int i = shuffledQueries.Count - 1; i > 0; i--)
+{
+    int j = rnd.Next(i + 1);
+    var tmp = shuffledQueries[i];
+    shuffledQueries[i] = shuffledQueries[j];
+    shuffledQueries[j] = tmp;
+}
+
+var queriesToProcess = new System.Collections.Generic.List<string>();
+foreach (var q in shuffledQueries)
+{
+    if (doneQueries.Contains(q)) continue;
+    queriesToProcess.Add(q);
+}
+log("Запросов к обработке: " + queriesToProcess.Count);
+
+if (queriesToProcess.Count == 0)
+{
+    if (ctx.HideProgressAction != null) ctx.HideProgressAction();
+    return "Все запросы уже пройдены";
+}
+
+// ============================================================
+//  ПОДГОТОВКА ПОТОКОВ
+// ============================================================
+var collectedCount = 0;
+var processedQueries = 0;
+
+int actualThreads = threadCount;
+if (ctx.MaxThreadInstances < actualThreads) actualThreads = ctx.MaxThreadInstances;
+
+var threads = new System.Collections.Generic.List<BrowserSession>();
+try
+{
+    threads = ctx.Factory.CreateThreadInstances(actualThreads, proxies.Count > 0 ? proxies : null);
+}
+catch (Exception exTh)
+{
+    log("Ошибка создания потоков: " + exTh.Message);
+    if (ctx.HideProgressAction != null) ctx.HideProgressAction();
+    return "ERROR: не удалось создать потоки: " + exTh.Message;
+}
+
+log("Создано потоков: " + threads.Count);
+if (ctx.SetProgressAction != null)
+    ctx.SetProgressAction(0, targetContacts, "Сбор контактов: 0 / " + targetContacts);
+
+var resultsLock = new object();
+var pairLock = new object();
+var stopFlag = false;
+var queryIndex = 0;
+
+// ============================================================
+//  WORKER
+// ============================================================
+System.Action<int> worker = null;
+worker = (threadIdx) =>
+{
+    var thread = threads[threadIdx];
+    var yandexLoads = 0;
+
+    while (true)
+    {
+        try { ctx.Cancel.ThrowIfCancellationRequested(); }
+        catch { lock (pairLock) { stopFlag = true; } break; }
+
+        lock (pairLock) { if (stopFlag) break; }
+
+        int currentIdx = -1;
+        lock (pairLock)
+        {
+            if (stopFlag) break;
+            if (collectedCount >= targetContacts || queryIndex >= queriesToProcess.Count)
+            {
+                stopFlag = true;
+                break;
+            }
+            currentIdx = queryIndex;
+            queryIndex++;
+        }
+
+        var q = queriesToProcess[currentIdx];
+        var city = cities[rnd.Next(cities.Count)];
+
+        try
+        {
+            // Пересоздание браузера
+            if (thread == null || !thread.IsBrowserAlive)
+            {
+                log("Поток " + threadIdx + ": браузер мёртв, пересоздаю...");
+                try { ctx.Factory.CloseThreadInstance(threadIdx + 1); } catch { }
+                wait(2);
+                var proxy = proxies.Count > 0 ? proxies[threadIdx % proxies.Count] : null;
+                thread = ctx.Factory.GetOrCreateThreadInstance(threadIdx + 1, null, proxy);
+                if (thread == null || !thread.IsBrowserAlive)
+                {
+                    log("Поток " + threadIdx + ": не удалось пересоздать браузер");
+                    lock (pairLock) { queryIndex--; }
+                    continue;
+                }
+            }
+
+            // Перезапуск после N загрузок
+            if (yandexLoads > 0 && yandexLoads % restartEvery == 0)
+            {
+                log("Поток " + threadIdx + ": перезапуск браузера после " + yandexLoads + " загрузок");
+                try { ctx.Factory.CloseThreadInstance(threadIdx + 1); } catch { }
+                wait(3);
+                var proxy = proxies.Count > 0 ? proxies[threadIdx % proxies.Count] : null;
+                thread = ctx.Factory.GetOrCreateThreadInstance(threadIdx + 1, null, proxy);
+                if (thread == null || !thread.IsBrowserAlive)
+                {
+                    log("Поток " + threadIdx + ": браузер не перезапустился");
+                    continue;
+                }
+            }
+
+            for (int page = 1; page <= maxPages; page++)
+            {
+                if (collectedCount >= targetContacts) break;
+                try { ctx.Cancel.ThrowIfCancellationRequested(); }
+                catch { lock (pairLock) { stopFlag = true; } break; }
+
+                // Переходим на главную Яндекса
+try { thread.Navigate("https://yandex.ru"); }
+catch (Exception exNav)
+{
+    log("Поток " + threadIdx + ": navigate error: " + exNav.Message);
+    continue;
+}
+yandexLoads++;
+wait(3);
+
+// Проверка капчи до ввода запроса
+if (thread.CheckYandexCaptcha())
+{
+    log("Поток " + threadIdx + ": капча до ввода запроса");
+    thread.SolveYandexCaptcha();
+    wait(2);
+    if (thread.CheckYandexCaptcha())
+    {
+        thread.SolveYandexCaptcha();
+        wait(2);
+    }
+    if (thread.CheckYandexCaptcha())
+    {
+        log("Поток " + threadIdx + ": капча не решена, пропускаем");
+        continue;
+    }
+}
+
+// Находим поле поиска
+IElement searchInput = null;
+int searchTry = 0;
+while (searchInput == null && searchTry < 3)
+{
+    searchTry++;
+
+    searchInput = thread.FindElementByAttribute("input", "name", "text", 0);
+    if (searchInput == null)
+    {
+        searchInput = thread.FindElementByAttribute("textarea", "name", "text", 0);
+    }
+
+    if (searchInput == null)
+    {
+        log("Поток " + threadIdx + ": поле поиска не найдено, перезагрузка (попытка " + searchTry + "/3)");
+        try { thread.Navigate("https://yandex.ru"); }
+        catch (Exception exNav2)
+        {
+            log("Поток " + threadIdx + ": navigate error при перезагрузке: " + exNav2.Message);
+        }
+        wait(3);
+
+        // Проверка капчи после перезагрузки
+        if (thread.CheckYandexCaptcha())
+        {
+            log("Поток " + threadIdx + ": капча после перезагрузки");
+            thread.SolveYandexCaptcha();
+            wait(2);
+            if (thread.CheckYandexCaptcha())
+            {
+                thread.SolveYandexCaptcha();
+                wait(2);
+            }
+        }
+    }
+}
+
+if (searchInput == null)
+{
+    log("Поток " + threadIdx + ": поле поиска не найдено после 3 попыток, пропускаем");
+    continue;
+}
+
+// Кликаем, вводим запрос, нажимаем Enter
+thread.ClickElement(searchInput);
+wait(1);
+thread.SendText(q + " " + city);
+wait(1);
+thread.SendEnter();
+wait(30);
+
+// Проверка капчи после ввода
+if (thread.CheckYandexCaptcha())
+{
+    log("Поток " + threadIdx + ": капча после ввода запроса");
+    thread.SolveYandexCaptcha();
+    wait(2);
+    if (thread.CheckYandexCaptcha())
+    {
+        thread.SolveYandexCaptcha();
+        wait(2);
+    }
+}
+
+// Проверяем, что запрос набрался
+var checkInput = thread.FindElementByAttribute("input", "name", "text", 0);
+if (checkInput == null)
+{
+    checkInput = thread.FindElementByAttribute("textarea", "name", "text", 0);
+}
+if (checkInput != null)
+{
+    string currentValue = "";
+try { currentValue = checkInput.Attributes["value"]; } catch { }
+    if (string.IsNullOrEmpty(currentValue))
+    {
+        log("Поток " + threadIdx + ": запрос не набрался, пропускаем");
+        continue;
+    }
+}
+
+// Переход на нужную страницу выдачи (если page > 1)
+for (int p = 1; p < page; p++)
+{
+    var nextBtn = thread.FindElementByAttribute("a", "aria-label", "Следующая страница", 0);
+    if (nextBtn == null)
+    {
+        log("Поток " + threadIdx + ": кнопка 'Следующая страница' не найдена");
+        break;
+    }
+    thread.ClickElement(nextBtn);
+    wait(3);
+
+    // Проверка капчи перед каждой страницей
+    if (thread.CheckYandexCaptcha())
+    {
+        log("Поток " + threadIdx + ": капча на странице " + p);
+        thread.SolveYandexCaptcha();
+        wait(2);
+        if (thread.CheckYandexCaptcha())
+        {
+            thread.SolveYandexCaptcha();
+            wait(2);
+        }
+        if (thread.CheckYandexCaptcha())
+        {
+            log("Поток " + threadIdx + ": капча не решена, прерываем страницу");
+            break;
+        }
+    }
+}
+
+var pageHtml = thread.PageHtml;
+if (string.IsNullOrEmpty(pageHtml)) continue;
+
+                // ============================================================
+                //  ПАРСИНГ ССЫЛОК ЯНДЕКСА (ОСНОВНОЙ ВАРИАНТ)
+                // ============================================================
+                var linkMatches = System.Text.RegularExpressions.Regex.Matches(
+                    pageHtml,
+                    @"href=""(https?://[^""]+)""[^>]*class=""[^""]*OrganicTitle-Link[^""]*""");
+
+                var pageLinks = new System.Collections.Generic.List<string>();
+
+                foreach (System.Text.RegularExpressions.Match m in linkMatches)
+                {
+                    var href = m.Groups[1].Value;
+                    bool skip = false;
+                    for (int ed = 0; ed < excludeDomainsList.Count; ed++)
+                    {
+                        if (href.IndexOf(excludeDomainsList[ed], System.StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            skip = true;
+                            break;
+                        }
+                    }
+                    if (skip) continue;
+
+                    try
+                    {
+                        var uri = new System.Uri(href);
+                        var domain = uri.Host.ToLower().Replace("www.", "");
+                        if (!existingDomains.Contains(domain) && !pageLinks.Contains(href))
+                            pageLinks.Add(href);
+                    }
+                    catch { }
+                }
+
+                // ============================================================
+                //  ПАРСИНГ ССЫЛОК (РЕЗЕРВНЫЙ ВАРИАНТ)
+                // ============================================================
+                if (pageLinks.Count == 0)
+                {
+                    var altMatches = System.Text.RegularExpressions.Regex.Matches(
+                        pageHtml,
+                        @"<a[^>]+href=""(https?://[^""]+)""[^>]*>");
+
+                    foreach (System.Text.RegularExpressions.Match m in altMatches)
+                    {
+                        var href = m.Groups[1].Value;
+                        bool skip = false;
+                        for (int ed = 0; ed < excludeDomainsList.Count; ed++)
+                        {
+                            if (href.IndexOf(excludeDomainsList[ed], System.StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                skip = true;
+                                break;
+                            }
+                        }
+                        if (skip) continue;
+
+                        try
+                        {
+                            var uri = new System.Uri(href);
+                            var domain = uri.Host.ToLower().Replace("www.", "");
+                            if (!existingDomains.Contains(domain) && !pageLinks.Contains(href))
+                                pageLinks.Add(href);
+                        }
+                        catch { }
+                    }
+                }
+
+                log("Поток " + threadIdx + ": '" + q + " " + city + "' стр." + page + ", ссылок: " + pageLinks.Count);
+
+                // ============================================================
+                //  ОБРАБОТКА КАЖДОЙ ССЫЛКИ
+                // ============================================================
+                for (int li = 0; li < pageLinks.Count; li++)
+                {
+                    if (collectedCount >= targetContacts) break;
+                    try { ctx.Cancel.ThrowIfCancellationRequested(); }
+                    catch { lock (pairLock) { stopFlag = true; } break; }
+
+                    var siteUrl = pageLinks[li];
+                    string domain = "";
+                    try { domain = new System.Uri(siteUrl).Host.ToLower().Replace("www.", ""); }
+                    catch { continue; }
+
+                    bool alreadyExists = false;
+                    lock (resultsLock) { alreadyExists = existingDomains.Contains(domain); }
+                    if (alreadyExists) continue;
+
+                    string email = "";
+                    string phones = "";
+                    string tg = "";
+
+                    try
+                    {
+                        using (var wc = new System.Net.WebClient())
+                        {
+                            wc.Encoding = System.Text.Encoding.UTF8;
+                            wc.Headers.Add("User-Agent", userAgent);
+                            wc.Headers.Add("Accept", "text/html,application/xhtml+xml");
+                            var htmlContent = wc.DownloadString(siteUrl);
+
+                            // ----- EMAIL -----
+                            var emailMatches = System.Text.RegularExpressions.Regex.Matches(
+                                htmlContent,
+                                @"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}");
+
+                            var emailList = new System.Collections.Generic.List<string>();
+                            foreach (System.Text.RegularExpressions.Match m in emailMatches)
+                            {
+                                var e = m.Value.ToLower();
+                                bool eSkip = false;
+                                for (int es = 0; es < excludeEmailSubstrings.Count; es++)
+                                {
+                                    if (e.IndexOf(excludeEmailSubstrings[es]) >= 0)
+                                    {
+                                        eSkip = true;
+                                        break;
+                                    }
+                                }
+                                if (eSkip) continue;
+                                if (!emailList.Contains(e)) emailList.Add(e);
+                            }
+                            if (emailList.Count > 0) email = emailList[0];
+
+                            // ----- EMAIL СО СТРАНИЦЫ КОНТАКТОВ -----
+                            if (string.IsNullOrEmpty(email))
+                            {
+                                var contactPattern = @"href=""([^""](?:"
+                                    + string.Join("|", contactLinkKeywords.ToArray())
+                                    + @")[^""])""";
+
+                                var contactMatch = System.Text.RegularExpressions.Regex.Match(
+                                    htmlContent,
+                                    contactPattern,
+                                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+                                if (contactMatch.Success)
+                                {
+                                    var contactUrl = contactMatch.Groups[1].Value;
+                                    if (contactUrl.StartsWith("/"))
+                                    {
+                                        try { contactUrl = new System.Uri(new System.Uri(siteUrl), contactUrl).ToString(); }
+                                        catch { contactUrl = ""; }
+                                    }
+
+                                    if (contactUrl.StartsWith("http"))
+                                    {
+                                        try
+                                        {
+                                            var cHtml = wc.DownloadString(contactUrl);
+                                            var cEmails = System.Text.RegularExpressions.Regex.Matches(
+                                                cHtml,
+                                                @"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}");
+
+                                            foreach (System.Text.RegularExpressions.Match m in cEmails)
+                                            {
+                                                var e = m.Value.ToLower();
+                                                bool eSkip2 = false;
+                                                for (int es = 0; es < excludeEmailSubstrings.Count; es++)
+                                                {
+                                                    if (e.IndexOf(excludeEmailSubstrings[es]) >= 0)
+                                                    {
+                                                        eSkip2 = true;
+                                                        break;
+                                                    }
+                                                }
+                                                if (eSkip2) continue;
+                                                email = e;
+                                                break;
+                                            }
+                                        }
+                                        catch { }
+                                    }
+                                }
+                            }
+
+                            // ----- ТЕЛЕФОНЫ -----
+                            var phoneMatches = System.Text.RegularExpressions.Regex.Matches(
+                                htmlContent,
+                                @"(?:\+7|8)[\s\-\(\)]*\d{3}[\s\-\(\)]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}");
+
+                            var phoneList = new System.Collections.Generic.List<string>();
+                            foreach (System.Text.RegularExpressions.Match m in phoneMatches)
+                            {
+                                var p = System.Text.RegularExpressions.Regex.Replace(
+                                    m.Value, @"\s+", " ").Trim();
+
+                                if (!phoneList.Contains(p)) phoneList.Add(p);
+                                if (phoneList.Count >= maxPhonesPerSite) break;
+                            }
+                            if (phoneList.Count > 0)
+                                phones = string.Join(", ", phoneList.ToArray());
+
+                            // ----- TELEGRAM -----
+                            var tgMatches = System.Text.RegularExpressions.Regex.Matches(
+                                htmlContent,
+                                @"(?:t\.me|telegram\.me)/[a-zA-Z0-9_]+");
+
+                            var tgList = new System.Collections.Generic.List<string>();
+                            foreach (System.Text.RegularExpressions.Match m in tgMatches)
+                            {
+                                var t = m.Value;
+                                if (t.IndexOf("share") >= 0 || t.IndexOf("joinchat") >= 0) continue;
+                                if (!tgList.Contains(t)) tgList.Add(t);
+                                if (tgList.Count >= maxTelegramPerSite) break;
+                            }
+                            if (tgList.Count > 0) tg = tgList[0];
+                        }
+                    }
+                    catch (Exception exSite)
+                    {
+                        log("Поток " + threadIdx + ": ошибка " + domain + ": " + exSite.Message);
+                    }
+
+                    if (string.IsNullOrEmpty(email) &&
+                        string.IsNullOrEmpty(phones) &&
+                        string.IsNullOrEmpty(tg))
+                    {
+                        log("Поток " + threadIdx + ": " + domain + " — контактов нет");
+                        continue;
+                    }
+
+                    bool added = false;
+                    lock (resultsLock)
+                    {
+                        if (!existingDomains.Contains(domain))
+                        {
+                            existingDomains.Add(domain);
+                            added = true;
+                        }
+                    }
+                    if (!added) continue;
+
+                    // ----- ЗАПИСЬ В CSV -----
+                    var csvLine = q + ";" + city + ";" + page + ";" + domain + ";" +
+                                  email + ";" + phones + ";" + tg + ";" + siteUrl;
+
+                    System.IO.File.AppendAllText(
+                        contactsFile,
+                        csvLine + System.Environment.NewLine,
+                        System.Text.Encoding.UTF8);
+
+                    // ----- EMAIL НА БАЗОВЫХ ДОМЕНАХ -----
+                    if (!string.IsNullOrEmpty(email))
+                    {
+                        var emailDomain = email.Substring(email.IndexOf("@") + 1).ToLower();
+                        lock (resultsLock)
+                        {
+                            if (baseEmailDomains.Contains(emailDomain) &&
+                                !existingBaseEmails.Contains(email))
+                            {
+                                System.IO.File.AppendAllText(
+                                    baseEmailsFile,
+                                    email + System.Environment.NewLine,
+                                    System.Text.Encoding.UTF8);
+                                existingBaseEmails.Add(email);
+                            }
+                        }
+                    }
+
+                    // ----- TELEGRAM -----
+                    if (!string.IsNullOrEmpty(tg))
+                    {
+                        lock (resultsLock)
+                        {
+                            if (!existingTgs.Contains(tg.ToLower()))
+                            {
+                                System.IO.File.AppendAllText(
+                                    telegramFile,
+                                    tg + System.Environment.NewLine,
+                                    System.Text.Encoding.UTF8);
+                                existingTgs.Add(tg.ToLower());
+                            }
+                        }
+                    }
+
+                    int newCount = 0;
+                    lock (resultsLock) { collectedCount++; newCount = collectedCount; }
+                    if (ctx.SetProgressAction != null)
+                        ctx.SetProgressAction(newCount, targetContacts,
+                            "Сбор: " + newCount + " / " + targetContacts + " | " + domain);
+
+                    log("OK Поток " + threadIdx + ": " + domain
+                        + " | email: " + email
+                        + " | tel: " + phones
+                        + " | tg: " + tg
+                        + " | всего: " + newCount);
+                }
+            }
+
+            // ----- ОТМЕТКА ЗАПРОСА КАК ПРОЙДЕННОГО -----
+            lock (resultsLock)
+            {
+                if (!doneQueries.Contains(q))
+                {
+                    System.IO.File.AppendAllText(
+                        doneQueriesFile,
+                        q + System.Environment.NewLine,
+                        System.Text.Encoding.UTF8);
+                    doneQueries.Add(q);
+                }
+            }
+
+            lock (pairLock) { processedQueries++; }
+        }
+        catch (Exception exQ)
+        {
+            log("Поток " + threadIdx + ": ошибка '" + q + "': " + exQ.Message);
+        }
+    }
+};
+
+// ============================================================
+//  ЗАПУСК ПОТОКОВ
+// ============================================================
+var tasks = new System.Collections.Generic.List<System.Threading.Tasks.Task>();
+
+try
+{
+    for (int t = 0; t < threads.Count; t++)
+    {
+        var idx = t;
+        tasks.Add(System.Threading.Tasks.Task.Factory.StartNew(
+            () => worker(idx),
+            System.Threading.Tasks.TaskCreationOptions.LongRunning));
+    }
+
+    System.Threading.Tasks.Task.WaitAll(tasks.ToArray());
+}
+catch (Exception exWait)
+{
+    log("Ошибка ожидания потоков: " + exWait.Message);
+}
+finally
+{
+    try
+    {
+        ctx.Factory.CloseAllThreadInstances();
+        log("Все потоковые браузеры закрыты");
+    }
+    catch (Exception exClose)
+    {
+        log("Ошибка закрытия потоков: " + exClose.Message);
+    }
+
+    try
+    {
+        if (ctx.SetProgressAction != null)
+            ctx.SetProgressAction(collectedCount, targetContacts,
+                "Сбор завершён: " + collectedCount);
+        if (ctx.HideProgressAction != null)
+            ctx.HideProgressAction();
+    }
+    catch { }
+}
+
+return "Сбор завершён. Собрано: " + collectedCount + " из " + targetContacts +
+       ". Обработано запросов: " + processedQueries +
+       ". Всего запросов в файле пройдено: " + doneQueries.Count;

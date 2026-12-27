@@ -1,0 +1,2903 @@
+﻿try
+{
+    // ============================================================
+    //  1. НАСТРОЙКИ
+    // ============================================================
+    string linksFile = vars.ContainsKey("links_file") ? vars["links_file"] : "";
+    string reportFolder = vars.ContainsKey("report_folder") ? vars["report_folder"] : "";
+    string wordstatKey = vars.ContainsKey("wordstat_key") ? vars["wordstat_key"] : "";
+    string folderId = vars.ContainsKey("wordstat_folder_id") ? vars["wordstat_folder_id"] : "";
+
+    if (string.IsNullOrEmpty(linksFile)) return "ERROR: не указан links_file";
+    if (string.IsNullOrEmpty(reportFolder)) return "ERROR: не указан report_folder";
+    if (string.IsNullOrEmpty(wordstatKey)) return "ERROR: не указан wordstat_key";
+    if (string.IsNullOrEmpty(folderId)) return "ERROR: не указан folderId";
+
+    int maxLinks = 3;
+    if (vars.ContainsKey("max_links")) int.TryParse(vars["max_links"], out maxLinks);
+    if (maxLinks <= 0) maxLinks = 3;
+
+    int minWordstatFreq = 50;
+    if (vars.ContainsKey("min_wordstat_freq")) int.TryParse(vars["min_wordstat_freq"], out minWordstatFreq);
+
+    int maxKeysFinal = 25;
+    if (vars.ContainsKey("max_keys_final")) int.TryParse(vars["max_keys_final"], out maxKeysFinal);
+
+    int topCompetitors = 10;
+    if (vars.ContainsKey("top_competitors")) int.TryParse(vars["top_competitors"], out topCompetitors);
+
+    int maxIterations = 4;
+    if (vars.ContainsKey("max_iterations")) int.TryParse(vars["max_iterations"], out maxIterations);
+
+    bool enableSerpCheck = true;
+    if (vars.ContainsKey("enable_serp_check")) enableSerpCheck = (vars["enable_serp_check"] == "true");
+
+    bool enableTop30Check = true;
+    if (vars.ContainsKey("enable_top30_check")) enableTop30Check = (vars["enable_top30_check"] == "true");
+
+    int browserRestartEvery = 10;
+    if (vars.ContainsKey("browser_restart_every")) int.TryParse(vars["browser_restart_every"], out browserRestartEvery);
+
+    int delayBetweenRequests = 1;
+    if (vars.ContainsKey("delay_between_requests")) int.TryParse(vars["delay_between_requests"], out delayBetweenRequests);
+
+    int delayBetweenSerp = 2;
+    if (vars.ContainsKey("delay_between_serp")) int.TryParse(vars["delay_between_serp"], out delayBetweenSerp);
+
+    bool enableGeoAiCheck = true;
+    if (vars.ContainsKey("enable_geo_ai_check")) enableGeoAiCheck = (vars["enable_geo_ai_check"] == "true");
+
+    // сохранение отчёта после каждой ссылки
+    bool saveAfterEach = true;
+    if (vars.ContainsKey("save_after_each")) saveAfterEach = (vars["save_after_each"] == "true");
+
+    // НОВОЕ: история позиций между запусками
+    bool enableHistory = true;
+    if (vars.ContainsKey("enable_history")) enableHistory = (vars["enable_history"] == "true");
+
+    // НОВОЕ: CSV с запросами рядом с отчётом
+    bool saveCsv = true;
+    if (vars.ContainsKey("save_csv")) saveCsv = (vars["save_csv"] == "true");
+
+    // НОВОЕ: конкурент с меньшим числом слов считается «не загрузился / рендерится JS» и в средние не идёт
+    int minCompTextWords = 150;
+    if (vars.ContainsKey("min_comp_words")) int.TryParse(vars["min_comp_words"], out minCompTextWords);
+
+    string wordstatUrl = "https://searchapi.api.cloud.yandex.net/v2/wordstat/topRequests";
+
+    System.IO.Directory.CreateDirectory(reportFolder);
+
+    if (!System.IO.File.Exists(linksFile))
+        return "ERROR: файл ссылок не найден: " + linksFile;
+
+    var allLinks = new System.Collections.Generic.List<string>();
+    var srcLines = System.IO.File.ReadAllLines(linksFile, System.Text.Encoding.UTF8);
+    for (int i = 0; i < srcLines.Length; i++)
+    {
+        var ln = srcLines[i].Trim();
+        if (ln.Length > 0 && (ln.StartsWith("http://") || ln.StartsWith("https://")))
+            allLinks.Add(ln);
+    }
+    if (allLinks.Count == 0) return "ERROR: нет ссылок в файле";
+    if (allLinks.Count > maxLinks) allLinks = allLinks.GetRange(0, maxLinks);
+
+    log("Ссылок к обработке: " + allLinks.Count);
+
+    // фиксируем имя файла один раз, чтобы промежуточные и финальный отчёт шли в один файл
+    string reportTimestamp = System.DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
+    string reportPath = System.IO.Path.Combine(reportFolder, "SEO-отчёт_" + reportTimestamp + ".html");
+
+    // ============================================================
+    //  НОВОЕ: СОСТОЯНИЕ
+    // ============================================================
+    string csvPath = System.IO.Path.Combine(reportFolder, "SEO-запросы_" + reportTimestamp + ".csv");
+    string historyPath = System.IO.Path.Combine(reportFolder, "seo_history.json");
+
+    var historyOld = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, int>>(System.StringComparer.OrdinalIgnoreCase);
+    var historyNew = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, int>>(System.StringComparer.OrdinalIgnoreCase);
+
+    if (enableHistory && System.IO.File.Exists(historyPath))
+    {
+        try
+        {
+            var nxHj = Newtonsoft.Json.Linq.JObject.Parse(System.IO.File.ReadAllText(historyPath, System.Text.Encoding.UTF8));
+            foreach (var nxPu in nxHj.Properties())
+            {
+                var nxQd = new System.Collections.Generic.Dictionary<string, int>(System.StringComparer.OrdinalIgnoreCase);
+                var nxQo = nxPu.Value as Newtonsoft.Json.Linq.JObject;
+                if (nxQo != null)
+                {
+                    foreach (var nxQp in nxQo.Properties())
+                    {
+                        int nxPv = 0;
+                        int.TryParse(nxQp.Value.ToString(), out nxPv);
+                        nxQd[nxQp.Name] = nxPv;
+                    }
+                }
+                historyOld[nxPu.Name] = nxQd;
+            }
+            log("История позиций загружена: " + historyOld.Count + " стр.");
+        }
+        catch { }
+    }
+
+    var wsCache = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, int>>(System.StringComparer.OrdinalIgnoreCase);
+    int wsErrors = 0;
+    int nxCaptchaHits = 0;
+    var compHtmlCache = new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.OrdinalIgnoreCase);
+    var queryToPages = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<string>>(System.StringComparer.OrdinalIgnoreCase);
+    var pageSummaries = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
+
+    var csvRows = new System.Text.StringBuilder();
+    csvRows.AppendLine("Страница;Запрос;Частота;Приоритет;Позиция;Динамика;Визиты сейчас;Потенциал +визитов;В Title;В H1;В Description;В H2;Вхождений в тексте");
+
+    var nxStop = new System.Collections.Generic.HashSet<string>
+    {
+        "этого","которые","который","какие","какой","почему","можно","нужно","чтобы","когда","также","более",
+        "очень","после","перед","между","своих","своими","всего","этом","этой","этих","есть","будет","были"
+    };
+
+    // ============================================================
+    //  ХЕЛПЕРЫ
+    // ============================================================
+    System.Func<string, string> HtmlEnc = (s) =>
+    {
+        if (s == null) return "";
+        return s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
+    };
+
+    System.Func<string, string> JsonSafe = (s) =>
+    {
+        if (s == null) return "null";
+        return Newtonsoft.Json.JsonConvert.SerializeObject(s);
+    };
+
+    System.Func<string, System.Collections.Generic.Dictionary<string, int>> WordstatGetAll = (phrase) =>
+{
+    var result = new System.Collections.Generic.Dictionary<string, int>(System.StringComparer.OrdinalIgnoreCase);
+    if (wsCache.ContainsKey(phrase)) return wsCache[phrase];
+
+    // ⏸️ пауза ПЕРЕД запросом к Wordstat — здесь, в одном месте, для всех вызовов
+    wait(delayBetweenRequests);
+
+    try
+    {
+        using (var http = new System.Net.Http.HttpClient())
+        {
+            http.Timeout = System.TimeSpan.FromSeconds(30);
+            http.DefaultRequestHeaders.Add("Authorization", "Api-key " + wordstatKey);
+
+            var bodyObj = new
+            {
+                phrase = phrase,
+                numPhrases = 50,
+                regions = new string[] { "213" },
+                devices = new string[] { "DEVICE_ALL" },
+                folderId = folderId
+            };
+
+                string bodyJson = Newtonsoft.Json.JsonConvert.SerializeObject(bodyObj);
+                var content = new System.Net.Http.StringContent(bodyJson, System.Text.Encoding.UTF8, "application/json");
+                var response = http.PostAsync(wordstatUrl, content).Result;
+                string responseText = response.Content.ReadAsStringAsync().Result;
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    wsErrors++;
+                    log("Wordstat HTTP " + (int)response.StatusCode + ": " + (responseText != null && responseText.Length > 200 ? responseText.Substring(0, 200) : responseText));
+                    return result;
+                }
+
+                var ws = Newtonsoft.Json.Linq.JObject.Parse(responseText);
+
+                if (ws["totalCount"] != null)
+                {
+                    int tc = 0;
+                    int.TryParse(ws["totalCount"].ToString(), out tc);
+                    if (tc > 0) result[phrase] = tc;
+                }
+
+                var assocArr = ws["associations"] as Newtonsoft.Json.Linq.JArray;
+                if (assocArr != null)
+                {
+                    foreach (var a in assocArr)
+                    {
+                        string p = a["phrase"] != null ? a["phrase"].ToString() : "";
+                        int c = 0;
+                        if (a["count"] != null) int.TryParse(a["count"].ToString(), out c);
+                        if (p.Length > 0 && c > 0 && !result.ContainsKey(p))
+                            result[p] = c;
+                    }
+                }
+            }
+        }
+        catch (System.Exception nxEx)
+        {
+            wsErrors++;
+            log("Wordstat ошибка: " + nxEx.Message);
+        }
+        if (result.Count > 0) wsCache[phrase] = result;
+        return result;
+    };
+
+    System.Func<string, int> WordstatGetFreq = (phrase) =>
+    {
+        var found = WordstatGetAll(phrase);
+        if (found.ContainsKey(phrase)) return found[phrase];
+        return 0;
+    };
+
+    System.Func<object[], string, string> AskAi = (msgs, expect) =>
+    {
+        try
+        {
+            return ctx.AiClient.ChatAsync(
+                ctx.AiApiKey, msgs, ctx.AiModelAnalysis, ctx.Cancel,
+                m => ctx.Log(m, LogLevel.Info), 6, expect
+            ).Result;
+        }
+        catch (System.Exception ex)
+        {
+            log("AI error: " + ex.Message);
+            return "";
+        }
+    };
+
+    // ============ НОВЫЕ ХЕЛПЕРЫ ============
+    System.Func<string, System.Collections.Generic.List<string>> NxTokens = (nxS) =>
+    {
+        var nxRes = new System.Collections.Generic.List<string>();
+        if (string.IsNullOrEmpty(nxS)) return nxRes;
+        var nxParts = System.Text.RegularExpressions.Regex.Split(nxS.ToLower(), @"[^\p{L}\p{N}]+");
+        for (int nxI = 0; nxI < nxParts.Length; nxI++)
+            if (nxParts[nxI].Length > 0) nxRes.Add(nxParts[nxI]);
+        return nxRes;
+    };
+
+    // грубый «стем» для русского: отрезаем окончание
+    System.Func<string, string> NxStem = (nxW) =>
+    {
+        if (string.IsNullOrEmpty(nxW)) return "";
+        string nxL = nxW.ToLower();
+        if (nxL.Length <= 4) return nxL;
+        return nxL.Substring(0, nxL.Length - (nxL.Length > 6 ? 3 : 2));
+    };
+
+    // 2 = точная фраза, 1 = все слова есть (по стемам), 0 = нет
+    System.Func<string, string, int> NxCov = (nxTxt, nxPhr) =>
+    {
+        if (string.IsNullOrEmpty(nxTxt) || string.IsNullOrEmpty(nxPhr)) return 0;
+        string nxLow = nxTxt.ToLower();
+        if (nxLow.IndexOf(nxPhr.ToLower(), System.StringComparison.Ordinal) >= 0) return 2;
+        var nxTk = NxTokens(nxPhr);
+        int nxNeed = 0;
+        for (int nxI = 0; nxI < nxTk.Count; nxI++)
+        {
+            if (nxTk[nxI].Length < 3) continue;
+            nxNeed++;
+            if (nxLow.IndexOf(NxStem(nxTk[nxI]), System.StringComparison.Ordinal) < 0) return 0;
+        }
+        return nxNeed > 0 ? 1 : 0;
+    };
+
+    System.Func<string, string, int> NxExactCount = (nxTxt, nxPhr) =>
+    {
+        if (string.IsNullOrEmpty(nxTxt) || string.IsNullOrEmpty(nxPhr)) return 0;
+        string nxT = nxTxt.ToLower();
+        string nxP = nxPhr.ToLower();
+        int nxC = 0;
+        int nxIdx = 0;
+        while ((nxIdx = nxT.IndexOf(nxP, nxIdx, System.StringComparison.Ordinal)) >= 0)
+        {
+            nxC++;
+            nxIdx += nxP.Length;
+        }
+        return nxC;
+    };
+
+    // слова без <script>/<style>/<noscript> — одинаково для нашей страницы и конкурентов
+    System.Func<HtmlAgilityPack.HtmlDocument, int> NxWordCount = (nxD) =>
+    {
+        try
+        {
+            var nxDrop = nxD.DocumentNode.SelectNodes("//script|//style|//noscript|//template");
+            if (nxDrop != null)
+                foreach (var nxN in System.Linq.Enumerable.ToList(nxDrop)) nxN.Remove();
+            var nxB = nxD.DocumentNode.SelectSingleNode("//body");
+            if (nxB == null) return 0;
+            string nxTx = System.Net.WebUtility.HtmlDecode(nxB.InnerText);
+            var nxW = System.Text.RegularExpressions.Regex.Split(nxTx, @"\s+");
+            int nxCnt = 0;
+            for (int nxI = 0; nxI < nxW.Length; nxI++)
+                if (nxW[nxI].Trim().Length > 0) nxCnt++;
+            return nxCnt;
+        }
+        catch { return 0; }
+    };
+
+    // средний CTR органики по позиции (оценка)
+    System.Func<int, double> NxCtr = (nxPos) =>
+    {
+        if (nxPos <= 0) return 0.0;
+        if (nxPos == 1) return 0.28;
+        if (nxPos == 2) return 0.15;
+        if (nxPos == 3) return 0.10;
+        if (nxPos == 4) return 0.07;
+        if (nxPos == 5) return 0.05;
+        if (nxPos == 6) return 0.04;
+        if (nxPos == 7) return 0.03;
+        if (nxPos == 8) return 0.025;
+        if (nxPos == 9) return 0.02;
+        if (nxPos == 10) return 0.018;
+        if (nxPos <= 20) return 0.008;
+        return 0.002;
+    };
+
+    System.Func<string, string> NxCsv = (nxS) =>
+    {
+        if (nxS == null) return "";
+        return "\"" + nxS.Replace("\"", "\"\"") + "\"";
+    };
+
+    System.Func<int, string> NxYn = (nxV) => nxV == 2 ? "да" : (nxV == 1 ? "частично" : "нет");
+
+    System.Func<int, string> NxCell = (nxV) =>
+        nxV == 2 ? "<td class='cell-ok'>✅ точно</td>" :
+        (nxV == 1 ? "<td class='cell-mid'>🟡 по словам</td>" : "<td class='cell-bad'>❌ нет</td>");
+
+    System.Func<string, string> NxNormUrl = (nxU) =>
+    {
+        if (string.IsNullOrEmpty(nxU)) return "";
+        return nxU.Split('?')[0].Replace("https://", "").Replace("http://", "").Replace("www.", "").TrimEnd('/').ToLower();
+    };
+
+    System.Action RestartBrowser = () =>
+    {
+        try
+        {
+            log("Перезапуск браузера...");
+            try { ctx.CloseBrowserAction.Invoke(); } catch { }
+            wait(3);
+            try { ctx.StartBrowserAction.Invoke(); } catch { }
+            wait(5);
+            if (ctx.Session != null && ctx.Session.IsBrowserAlive)
+                browser = ctx.Session;
+        }
+        catch (System.Exception ex)
+        {
+            log("Ошибка перезапуска: " + ex.Message);
+        }
+    };
+
+    var reportRows = new System.Text.StringBuilder();
+    var allPagesForChart = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
+
+    int processed = 0;
+    int browserRequests = 0;
+
+    // ============================================================
+    //  Функция сохранения отчёта (используется и в середине, и в конце)
+    // ============================================================
+    System.Action<bool> SaveReport = (isFinal) =>
+    {
+        try
+        {
+            var html = new System.Text.StringBuilder();
+            html.Append("<!DOCTYPE html><html lang='ru'><head><meta charset='UTF-8'>");
+            html.Append("<meta name='viewport' content='width=device-width, initial-scale=1.0'>");
+            html.Append("<title>SEO-отчёт " + reportTimestamp + (isFinal ? "" : " [промежуточный]") + "</title>");
+            html.Append("<script src='https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js' crossorigin='anonymous'></script>");
+            html.Append("<style>");
+            html.Append("body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;margin:0;background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);min-height:100vh;padding:24px;}");
+            html.Append(".container{max-width:1400px;margin:0 auto;}");
+            html.Append(".card{background:#fff;border-radius:16px;box-shadow:0 10px 40px rgba(0,0,0,0.15);padding:32px;margin-bottom:28px;}");
+            html.Append("h1{color:#1a202c;font-size:2.2rem;margin:0 0 8px 0;}");
+            html.Append("h2{color:#2d3748;border-bottom:3px solid #667eea;padding-bottom:8px;margin-top:32px;}");
+            html.Append("h3{color:#4a5568;margin-top:28px;font-size:1.3rem;}");
+            html.Append("h4{color:#667eea;margin-top:24px;font-size:1.15rem;}");
+            html.Append("table{width:100%;border-collapse:collapse;margin:14px 0;box-shadow:0 2px 8px rgba(0,0,0,0.05);border-radius:8px;overflow:hidden;}");
+            html.Append("th{background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;padding:12px;text-align:left;font-size:13px;text-transform:uppercase;}");
+            html.Append("td{padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:14px;vertical-align:top;}");
+            html.Append("tr:nth-child(even) td{background:#f7fafc;}");
+            html.Append(".good{color:#16a34a;font-weight:700;}");
+            html.Append(".bad{color:#dc2626;font-weight:700;}");
+            html.Append(".warn{color:#d97706;font-weight:700;}");
+            html.Append(".query-badge{background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;padding:4px 12px;border-radius:20px;font-size:14px;font-weight:600;}");
+            html.Append(".competitor-block{border:2px solid #e2e8f0;border-radius:12px;padding:16px;margin:14px 0;background:#fafbfc;}");
+            html.Append(".competitor-header{font-size:16px;padding-bottom:8px;border-bottom:1px solid #cbd5e0;margin-bottom:10px;}");
+            html.Append(".competitor-meta div{padding:4px 0;font-size:13px;}");
+            html.Append(".compare-table{margin:12px 0;box-shadow:none;}");
+            html.Append(".adv-box{padding:14px 18px;border-radius:10px;margin:10px 0;border-left:4px solid;}");
+            html.Append(".bad-box{background:#fef2f2;border-color:#dc2626;}");
+            html.Append(".check-box{background:#fffbeb;border-color:#d97706;}");
+            html.Append(".extra-keys{background:#eff6ff;border-color:#3b82f6;}");
+            html.Append(".signals-box{background:#f8fafc;padding:14px 18px;border-radius:10px;margin:10px 0;border-left:4px solid #667eea;font-size:14px;}");
+            html.Append(".score-box{background:#f1f5f9;padding:14px 18px;border-radius:10px;margin:10px 0;font-size:16px;}");
+            html.Append("code{background:#f1f5f9;padding:3px 8px;border-radius:4px;font-size:13px;color:#1e40af;font-family:Consolas,monospace;word-break:break-all;}");
+            html.Append("pre{background:#1e293b;color:#e2e8f0;padding:14px;border-radius:8px;overflow-x:auto;font-size:12px;line-height:1.5;white-space:pre-wrap;}");
+            html.Append(".code-block{background:#1e293b;color:#e2e8f0;padding:14px;border-radius:8px;font-family:Consolas,monospace;font-size:12px;overflow-x:auto;white-space:pre-wrap;}");
+            html.Append(".copy-btn{background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;border:none;padding:4px 12px;border-radius:6px;cursor:pointer;font-size:12px;margin-left:8px;}");
+            html.Append(".copy-btn:hover{opacity:0.85;}");
+            html.Append(".tag{display:inline-block;background:linear-gradient(135deg,#dbeafe,#bfdbfe);color:#1e40af;padding:4px 12px;border-radius:20px;margin:3px;font-size:12px;font-weight:600;}");
+            html.Append(".ready-list{list-style:none;padding:0;}");
+            html.Append(".ready-list li{padding:10px 12px;background:#f8fafc;border-radius:6px;margin:6px 0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;}");
+            html.Append(".paragraph-block{background:#f8fafc;padding:14px;border-radius:8px;margin:10px 0;border-left:4px solid #667eea;}");
+            html.Append(".faq-block details{background:#f8fafc;border-radius:8px;padding:10px 14px;margin:8px 0;cursor:pointer;}");
+            html.Append(".faq-block summary{font-weight:600;color:#1e40af;}");
+            html.Append(".stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin:20px 0;}");
+            html.Append(".stat-card{background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;padding:20px;border-radius:12px;text-align:center;}");
+            html.Append(".stat-card .value{font-size:2.5rem;font-weight:800;}");
+            html.Append(".stat-card .label{font-size:13px;opacity:0.9;margin-top:4px;}");
+            html.Append(".charts-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:20px;margin:20px 0;}");
+            html.Append(".chart-box{background:#f8fafc;border-radius:12px;padding:16px;height:350px;position:relative;}");
+            html.Append("a{color:#667eea;text-decoration:none;font-weight:500;}");
+            html.Append("a:hover{text-decoration:underline;}");
+            // ---- НОВЫЙ CSS ----
+            html.Append(".topnav{position:sticky;top:0;z-index:50;background:rgba(255,255,255,0.93);border-radius:12px;padding:10px 16px;margin-bottom:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;box-shadow:0 4px 16px rgba(0,0,0,0.15);}");
+            html.Append(".topnav a{font-size:13px;}");
+            html.Append(".stat-card.ok{background:linear-gradient(135deg,#16a34a,#15803d);}");
+            html.Append(".stat-card.warn2{background:linear-gradient(135deg,#f59e0b,#d97706);}");
+            html.Append(".stat-card.bad2{background:linear-gradient(135deg,#ef4444,#b91c1c);}");
+            html.Append(".cell-ok{background:#dcfce7 !important;}.cell-mid{background:#fef9c3 !important;}.cell-bad{background:#fee2e2 !important;}");
+            html.Append(".delta-up{color:#16a34a;font-weight:700;}.delta-down{color:#dc2626;font-weight:700;}");
+            html.Append(".q-details{border:1px solid #e2e8f0;border-radius:12px;padding:10px 16px;margin:12px 0;background:#fdfdff;}");
+            html.Append(".q-details>summary{cursor:pointer;font-size:16px;font-weight:600;padding:6px 0;}");
+            html.Append(".filter-input{width:100%;box-sizing:border-box;padding:10px 14px;border:2px solid #e2e8f0;border-radius:10px;font-size:14px;margin:8px 0;}");
+            html.Append("body.dark{background:#0f172a;}body.dark .card{background:#1e293b;color:#e2e8f0;}body.dark h1,body.dark h2,body.dark h3{color:#f1f5f9;}");
+            html.Append("body.dark td{color:#e2e8f0;border-color:#334155;}body.dark tr:nth-child(even) td{background:#243247;}body.dark .chart-box,body.dark .signals-box,body.dark .score-box,body.dark .paragraph-block,body.dark .q-details,body.dark .competitor-block{background:#273449;}");
+            html.Append("body.dark .topnav{background:rgba(30,41,59,0.95);}body.dark .filter-input{background:#0f172a;color:#e2e8f0;border-color:#334155;}");
+            html.Append("@media print{body{background:#fff;padding:0;}.topnav,.copy-btn,.filter-input{display:none;}.card{box-shadow:none;page-break-inside:avoid;}}");
+            html.Append("</style></head><body>");
+
+            html.Append("<div class='container' id='top'>");
+            html.Append("<div class='topnav'><b>🔍 SEO</b> <a href='#top'>Сводка</a>");
+            for (int nvi = 0; nvi < allPagesForChart.Count; nvi++)
+                html.Append("<a href='#page" + allPagesForChart[nvi]["chartId"] + "'>Стр. " + (nvi + 1) + "</a>");
+            if (saveCsv) html.Append("<a href='" + System.Uri.EscapeDataString(System.IO.Path.GetFileName(csvPath)) + "'>📥 CSV</a>");
+            html.Append("<span style='flex:1'></span><button class='copy-btn' onclick='document.body.classList.toggle(\"dark\")'>🌙</button><button class='copy-btn' onclick='window.print()'>🖨</button></div>");
+
+            html.Append("<div class='card'>");
+            html.Append("<h1>🔍 Профессиональный SEO-отчёт</h1>");
+            html.Append("<p style='color:#64748b;font-size:15px;'>Дата: " + System.DateTime.Now.ToString("yyyy-MM-dd HH:mm") + " | Страниц: " + processed + (isFinal ? "" : " | ⏳ промежуточный") + "</p>");
+
+            int totalKeysAll = 0;
+            int totalVch = 0, totalSch = 0, totalNch = 0;
+            int totalComps = 0;
+            for (int i = 0; i < allPagesForChart.Count; i++)
+            {
+                totalKeysAll += System.Convert.ToInt32(allPagesForChart[i]["keysCount"]);
+                totalVch += System.Convert.ToInt32(allPagesForChart[i]["vch"]);
+                totalSch += System.Convert.ToInt32(allPagesForChart[i]["sch"]);
+                totalNch += System.Convert.ToInt32(allPagesForChart[i]["nch"]);
+                totalComps += allPagesForChart[i].ContainsKey("compsChecked") ? System.Convert.ToInt32(allPagesForChart[i]["compsChecked"]) : 0;
+            }
+
+            html.Append("<div class='stats-grid'>");
+            html.Append("<div class='stat-card'><div class='value'>" + processed + "</div><div class='label'>Страниц</div></div>");
+            html.Append("<div class='stat-card'><div class='value'>" + totalKeysAll + "</div><div class='label'>Релевантных запросов</div></div>");
+            html.Append("<div class='stat-card'><div class='value'>" + totalComps + "</div><div class='label'>Конкурентов проанализировано</div></div>");
+            html.Append("<div class='stat-card'><div class='value'>" + totalVch + "</div><div class='label'>ВЧ запросов</div></div>");
+            html.Append("</div>");
+
+            html.Append("<h3>📊 Общая сводка</h3>");
+            html.Append("<div class='charts-row'>");
+            html.Append("<div class='chart-box'><canvas id='globalChartWords'></canvas></div>");
+            html.Append("<div class='chart-box'><canvas id='globalChartKeys'></canvas></div>");
+            html.Append("<div class='chart-box'><canvas id='globalChartFreq'></canvas></div>");
+            html.Append("</div>");
+            html.Append("</div>");
+
+            // ---- Сводка по страницам ----
+            if (pageSummaries.Count > 0)
+            {
+                var nxSorted = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>(pageSummaries);
+                nxSorted.Sort((nxS1, nxS2) => System.Convert.ToInt32(nxS1["score"]).CompareTo(System.Convert.ToInt32(nxS2["score"])));
+
+                html.Append("<div class='card'><h2>🏁 Сводка по страницам (сначала самые слабые)</h2>");
+                html.Append("<table><thead><tr><th>#</th><th>Страница</th><th>Оценка</th><th>Запросов</th><th>В топ-10</th><th>Быстрых побед</th><th>Потенциал визитов/мес</th><th>Проблем</th></tr></thead><tbody>");
+                for (int nsi = 0; nsi < nxSorted.Count; nsi++)
+                {
+                    var nsp = nxSorted[nsi];
+                    int nsScore = System.Convert.ToInt32(nsp["score"]);
+                    string nsCls = nsScore >= 80 ? "good" : (nsScore >= 55 ? "warn" : "bad");
+                    html.Append("<tr><td>" + (nsi + 1) + "</td><td><a href='#page" + nsp["chartId"] + "'>" + HtmlEnc(nsp["url"].ToString()) + "</a></td><td><span class='" + nsCls + "'>" + nsScore + "</span></td><td>" + nsp["keys"] + "</td><td>" + nsp["top10"] + "</td><td>" + nsp["quick"] + "</td><td><span class='good'>+" + nsp["gain"] + "</span></td><td>" + nsp["problems"] + "</td></tr>");
+                }
+                html.Append("</tbody></table></div>");
+            }
+
+            // ---- Каннибализация ----
+            if (pageSummaries.Count > 1)
+            {
+                var nxCannRows = new System.Text.StringBuilder();
+                int nxCannCnt = 0;
+                foreach (var nxCq in queryToPages)
+                {
+                    if (nxCq.Value.Count < 2) continue;
+                    nxCannCnt++;
+                    nxCannRows.Append("<tr><td><b>" + HtmlEnc(nxCq.Key) + "</b></td><td>");
+                    foreach (var nxCu in nxCq.Value) nxCannRows.Append("<div>" + HtmlEnc(nxCu) + "</div>");
+                    nxCannRows.Append("</td></tr>");
+                }
+                html.Append("<div class='card'><h2>⚠️ Каннибализация запросов</h2>");
+                if (nxCannCnt == 0) html.Append("<p class='good'>✅ Пересечений запросов между страницами нет.</p>");
+                else
+                {
+                    html.Append("<p>Один и тот же запрос выбран для нескольких страниц. Выберите одну целевую страницу, на остальные поставьте внутреннюю ссылку.</p>");
+                    html.Append("<table><thead><tr><th>Запрос</th><th>Страницы</th></tr></thead><tbody>" + nxCannRows.ToString() + "</tbody></table>");
+                }
+                html.Append("</div>");
+            }
+
+            html.Append(reportRows.ToString());
+            html.Append("</div>");
+
+            html.Append("<script>");
+
+            for (int i = 0; i < allPagesForChart.Count; i++)
+            {
+                var pd = allPagesForChart[i];
+                string chartId = pd["chartId"].ToString();
+
+                int ourWords = System.Convert.ToInt32(pd["ourWords"]);
+                int avgWords = System.Convert.ToInt32(pd["avgWords"]);
+                int ourH2 = System.Convert.ToInt32(pd["ourH2"]);
+                int avgH2 = System.Convert.ToInt32(pd["avgH2"]);
+                int ourImgs = System.Convert.ToInt32(pd["ourImgs"]);
+                int avgImgs = System.Convert.ToInt32(pd["avgImgs"]);
+
+                int titleLen = pd.ContainsKey("titleLen") ? System.Convert.ToInt32(pd["titleLen"]) : 0;
+                int descLen = pd.ContainsKey("descLen") ? System.Convert.ToInt32(pd["descLen"]) : 0;
+                int h1Len = pd.ContainsKey("h1Len") ? System.Convert.ToInt32(pd["h1Len"]) : 0;
+
+                html.Append("new Chart(document.getElementById('chartRadar" + chartId + "'),{type:'radar',data:{labels:['Слова','H2','Картинки'],datasets:[{label:'Мы',data:[" + ourWords + "," + ourH2 + "," + ourImgs + "],backgroundColor:'rgba(102,126,234,0.3)',borderColor:'#667eea',borderWidth:2},{label:'Среднее конкурентов',data:[" + avgWords + "," + avgH2 + "," + avgImgs + "],backgroundColor:'rgba(220,38,38,0.3)',borderColor:'#dc2626',borderWidth:2}]},options:{responsive:true,maintainAspectRatio:false,plugins:{title:{display:true,text:'Мы vs Среднее конкурентов',font:{size:14}}}}});");
+
+                int matchCount = 0;
+                int totalCompare = 6;
+                if (titleLen >= 30 && titleLen <= 60) matchCount++;
+                if (descLen >= 70 && descLen <= 160) matchCount++;
+                if (h1Len > 0) matchCount++;
+                if (ourWords >= avgWords) matchCount++;
+                if (ourH2 >= avgH2) matchCount++;
+                if (ourImgs >= avgImgs) matchCount++;
+                int matchPercent = matchCount * 100 / totalCompare;
+
+                html.Append("new Chart(document.getElementById('chartMatch" + chartId + "'),{type:'doughnut',data:{labels:['Соответствие','Отставание'],datasets:[{data:[" + matchPercent + "," + (100 - matchPercent) + "],backgroundColor:['#16a34a','#e2e8f0']}]},options:{responsive:true,maintainAspectRatio:false,cutout:'70%',plugins:{title:{display:true,text:'Соответствие конкурентам: " + matchPercent + "%',font:{size:14}},legend:{display:false}}}});");
+
+                string tkLabels = pd["topKeysLabels"].ToString();
+                string tkFreqs = pd["topKeysFreqs"].ToString();
+                html.Append("new Chart(document.getElementById('chartTopKeys" + chartId + "'),{type:'bar',data:{labels:" + tkLabels + ",datasets:[{label:'Частота',data:" + tkFreqs + ",backgroundColor:'rgba(102,126,234,0.8)',borderRadius:6}]},options:{responsive:true,maintainAspectRatio:false,indexAxis:'y',plugins:{title:{display:true,text:'Топ-10 запросов по частоте',font:{size:14}},legend:{display:false}}}});");
+
+                if (pd.ContainsKey("posDist"))
+                {
+                    html.Append("new Chart(document.getElementById('chartPos" + chartId + "'),{type:'doughnut',data:{labels:['Топ-3','4–10','11–30','Вне топ-30','Не проверено'],datasets:[{data:" + pd["posDist"].ToString() + ",backgroundColor:['#16a34a','#84cc16','#f59e0b','#dc2626','#cbd5e1']}]},options:{responsive:true,maintainAspectRatio:false,plugins:{title:{display:true,text:'Позиции в Яндексе',font:{size:14}},legend:{position:'bottom'}}}});");
+
+                    html.Append("new Chart(document.getElementById('chartOpp" + chartId + "'),{type:'bubble',data:{datasets:[{label:'Запросы',data:" + pd["oppData"].ToString() + ",backgroundColor:'rgba(102,126,234,0.55)',borderColor:'#667eea'}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},title:{display:true,text:'Карта возможностей: позиция × частота (размер = потенциал)',font:{size:14}},tooltip:{callbacks:{label:function(c){return c.raw.q+' — поз. '+(c.raw.x>30?'вне топ-30':c.raw.x)+', частота '+c.raw.y;}}}},scales:{x:{min:0,max:34,title:{display:true,text:'Позиция (34 = вне топ-30)'},ticks:{callback:function(v){return v>30?'30+':v;}}},y:{type:'logarithmic',title:{display:true,text:'Частота'}}}}});");
+                }
+            }
+
+            var allLabelsList = new System.Collections.Generic.List<string>();
+            var allWordsList = new System.Collections.Generic.List<int>();
+            var allKeysCntList = new System.Collections.Generic.List<int>();
+            for (int i = 0; i < allPagesForChart.Count; i++)
+            {
+                string lbl = allPagesForChart[i]["url"].ToString();
+                if (lbl.Length > 35) lbl = lbl.Substring(0, 35) + "...";
+                allLabelsList.Add(lbl);
+                allWordsList.Add(System.Convert.ToInt32(allPagesForChart[i]["words"]));
+                allKeysCntList.Add(System.Convert.ToInt32(allPagesForChart[i]["keysCount"]));
+            }
+
+            string allLabelsJson = Newtonsoft.Json.JsonConvert.SerializeObject(allLabelsList);
+            string allWordsJson = Newtonsoft.Json.JsonConvert.SerializeObject(allWordsList);
+            string allKeysCntJson = Newtonsoft.Json.JsonConvert.SerializeObject(allKeysCntList);
+
+            html.Append("new Chart(document.getElementById('globalChartWords'),{type:'bar',data:{labels:" + allLabelsJson + ",datasets:[{label:'Слов',data:" + allWordsJson + ",backgroundColor:'rgba(102,126,234,0.8)',borderRadius:6}]},options:{responsive:true,maintainAspectRatio:false,plugins:{title:{display:true,text:'Слов на страницах',font:{size:14}},legend:{display:false}}}});");
+
+            html.Append("new Chart(document.getElementById('globalChartKeys'),{type:'bar',data:{labels:" + allLabelsJson + ",datasets:[{label:'Запросов',data:" + allKeysCntJson + ",backgroundColor:'rgba(118,75,162,0.8)',borderRadius:6}]},options:{responsive:true,maintainAspectRatio:false,plugins:{title:{display:true,text:'Запросов на страницах',font:{size:14}},legend:{display:false}}}});");
+
+            html.Append("new Chart(document.getElementById('globalChartFreq'),{type:'pie',data:{labels:['ВЧ','СЧ','НЧ'],datasets:[{data:[" + totalVch + "," + totalSch + "," + totalNch + "],backgroundColor:['#16a34a','#d97706','#667eea']}]},options:{responsive:true,maintainAspectRatio:false,plugins:{title:{display:true,text:'Распределение по частоте',font:{size:14}},legend:{position:'bottom'}}}});");
+
+            html.Append("function copyText(text){navigator.clipboard.writeText(text).then(function(){var btn=event&&event.target?event.target:null;if(btn){var old=btn.textContent;btn.textContent='✅';setTimeout(function(){btn.textContent=old;},1200);}}).catch(function(e){console.warn('copy failed',e);});}");
+            html.Append("function filterTable(id,val){var t=document.getElementById(id);if(!t)return;var v=(val||'').toLowerCase();var rows=t.tBodies[0].rows;for(var i=0;i<rows.length;i++){rows[i].style.display=rows[i].textContent.toLowerCase().indexOf(v)>=0?'':'none';}}");
+            html.Append("</script>");
+
+            html.Append("<p style='text-align:center;color:#e2e8f0;margin-top:32px;'>AiBotBrowser © " + System.DateTime.Now.ToString("yyyy-MM-dd HH:mm") + (isFinal ? "" : " | ⏳ промежуточный отчёт") + "</p>");
+            html.Append("</body></html>");
+
+            System.IO.File.WriteAllText(reportPath, html.ToString(), System.Text.Encoding.UTF8);
+            if (saveCsv) System.IO.File.WriteAllText(csvPath, csvRows.ToString(), System.Text.Encoding.UTF8);
+        }
+        catch (System.Exception exSave)
+        {
+            log("Ошибка сохранения отчёта: " + exSave.Message);
+        }
+    };
+
+    // ============================================================
+    //  ОСНОВНОЙ ЦИКЛ
+    // ============================================================
+    for (int li = 0; li < allLinks.Count; li++)
+    {
+        try { ctx.Cancel.ThrowIfCancellationRequested(); }
+        catch { break; }
+
+        string pageUrl = allLinks[li];
+        processed++;
+
+        ctx.SetProgressAction.Invoke(li, allLinks.Count, "SEO: " + pageUrl);
+
+        log("");
+        log("══════════════════════════════════════════════════════════");
+        log("[" + (li + 1) + "/" + allLinks.Count + "] " + pageUrl);
+        log("══════════════════════════════════════════════════════════");
+
+        try
+        {
+            if (browser == null || !browser.IsBrowserAlive)
+                RestartBrowser();
+
+            browser.Navigate(pageUrl);
+            wait(4);
+            browserRequests++;
+
+            string pageHtmlContent = browser.PageHtml;
+            string pageText = browser.PageText;
+
+            // ============================================================
+            //  2. СБОР МЕТРИК СТРАНИЦЫ
+            // ============================================================
+            var doc = new HtmlAgilityPack.HtmlDocument();
+            doc.LoadHtml(pageHtmlContent);
+
+            string pgTitle = "";
+            var titleNode = doc.DocumentNode.SelectSingleNode("//title");
+            if (titleNode != null) pgTitle = titleNode.InnerText.Trim();
+
+            string pgDesc = "";
+            var descNode = doc.DocumentNode.SelectSingleNode("//meta[@name='description']");
+            if (descNode != null) pgDesc = descNode.GetAttributeValue("content", "").Trim();
+
+            string pgH1 = "";
+            var h1Node = doc.DocumentNode.SelectSingleNode("//h1");
+            if (h1Node != null) pgH1 = h1Node.InnerText.Trim();
+
+            var h2List = new System.Collections.Generic.List<string>();
+            var h2Nodes = doc.DocumentNode.SelectNodes("//h2");
+            if (h2Nodes != null)
+                foreach (var n in h2Nodes)
+                {
+                    var t = n.InnerText.Trim();
+                    if (t.Length > 0) h2List.Add(t);
+                }
+
+            var h3List = new System.Collections.Generic.List<string>();
+            var h3Nodes = doc.DocumentNode.SelectNodes("//h3");
+            if (h3Nodes != null)
+                foreach (var n in h3Nodes)
+                {
+                    var t = n.InnerText.Trim();
+                    if (t.Length > 0) h3List.Add(t);
+                }
+
+            string canonical = "";
+            var canNode = doc.DocumentNode.SelectSingleNode("//link[@rel='canonical']");
+            if (canNode != null) canonical = canNode.GetAttributeValue("href", "");
+
+            string robotsMeta = "";
+            var robNode = doc.DocumentNode.SelectSingleNode("//meta[@name='robots']");
+            if (robNode != null) robotsMeta = robNode.GetAttributeValue("content", "");
+
+            string viewport = "";
+            var vpNode = doc.DocumentNode.SelectSingleNode("//meta[@name='viewport']");
+            if (vpNode != null) viewport = vpNode.GetAttributeValue("content", "");
+
+            string langAttr = "";
+            var htmlNode = doc.DocumentNode.SelectSingleNode("//html");
+            if (htmlNode != null) langAttr = htmlNode.GetAttributeValue("lang", "");
+
+            int schemaCount = 0;
+            var schemaNodes = doc.DocumentNode.SelectNodes("//script[@type='application/ld+json']");
+            if (schemaNodes != null) schemaCount = schemaNodes.Count;
+
+            // слова считаем без script/style — одинаково с конкурентами
+            int wordCount = 0;
+            {
+                var nxDocOur = new HtmlAgilityPack.HtmlDocument();
+                nxDocOur.LoadHtml(pageHtmlContent);
+                wordCount = NxWordCount(nxDocOur);
+            }
+
+            int imgCount = 0;
+            int imgWithAlt = 0;
+            var imgNodes = doc.DocumentNode.SelectNodes("//img");
+            if (imgNodes != null)
+            {
+                imgCount = imgNodes.Count;
+                foreach (var img in imgNodes)
+                {
+                    var alt = img.GetAttributeValue("alt", "");
+                    if (!string.IsNullOrEmpty(alt)) imgWithAlt++;
+                }
+            }
+
+            int linkCount = 0;
+            var aNodes = doc.DocumentNode.SelectNodes("//a[@href]");
+            if (aNodes != null) linkCount = aNodes.Count;
+
+            bool hasFaq = pageHtmlContent.IndexOf("faq", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                          pageHtmlContent.IndexOf("частые вопросы", System.StringComparison.OrdinalIgnoreCase) >= 0;
+
+            int h1Total = 0;
+            var h1AllNodes = doc.DocumentNode.SelectNodes("//h1");
+            if (h1AllNodes != null) h1Total = h1AllNodes.Count;
+            bool hasOg = doc.DocumentNode.SelectSingleNode("//meta[@property='og:title']") != null;
+            bool hasNoindex = robotsMeta.ToLower().IndexOf("noindex") >= 0;
+            int imgAltPercent = imgCount > 0 ? (imgWithAlt * 100 / imgCount) : 100;
+
+            log("Метрики: title=" + pgTitle.Length + " desc=" + pgDesc.Length +
+                " h1=" + pgH1.Length + " h2=" + h2List.Count + " words=" + wordCount +
+                " imgs=" + imgCount + " schema=" + schemaCount);
+
+            string pageDomain = "";
+            try
+            {
+                var uri = new System.Uri(pageUrl);
+                pageDomain = uri.Host.Replace("www.", "");
+            }
+            catch { }
+
+            string pageContextShort =
+                "URL: " + pageUrl + "\n" +
+                "Title: " + pgTitle + "\n" +
+                "Description: " + pgDesc + "\n" +
+                "H1: " + pgH1 + "\n" +
+                "H2: " + string.Join("; ", h2List.ToArray()) + "\n" +
+                "Текст:\n" + (pageText != null ? pageText : "") + "\n";
+
+            // ============================================================
+            //  3. ИЗУЧЕНИЕ ЗАПРОСОВ (ИТЕРАЦИИ)
+            // ============================================================
+            log("");
+            log("── ЭТАП 1: Изучение реальных запросов ──");
+
+            var allKeys = new System.Collections.Generic.Dictionary<string, int>(System.StringComparer.OrdinalIgnoreCase);
+            var usedSeeds = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+
+            string pageContext =
+                "Title: " + pgTitle + "\n" +
+                "Description: " + pgDesc + "\n" +
+                "H1: " + pgH1 + "\n" +
+                "H2: " + string.Join("; ", h2List.ToArray()) + "\n" +
+                "H3: " + string.Join("; ", h3List.ToArray()) + "\n" +
+                "Текст:\n" + (pageText != null ? pageText : "");
+
+            for (int iter = 0; iter < maxIterations; iter++)
+            {
+                try { ctx.Cancel.ThrowIfCancellationRequested(); }
+                catch { break; }
+
+                log("Итерация " + (iter + 1) + "/" + maxIterations + " | найдено: " + allKeys.Count);
+
+                string existingList = "";
+                int cntEx = 0;
+                foreach (var kv in allKeys)
+                {
+                    if (cntEx >= 40) break;
+                    existingList += kv.Key + " (" + kv.Value + "), ";
+                    cntEx++;
+                }
+
+                string seedPrompt =
+                    "Ты SEO-специалист. Изучи страницу и предложи 8-10 SHORT SEED-фраз (1-3 слова каждая), " +
+                    "по которым эта страница могла бы продвигаться в Яндексе.\n\n" +
+                    "ПРАВИЛА:\n" +
+                    "1. Seed — КОРОТКАЯ широкая фраза (1-3 слова).\n" +
+                    "2. НЕ включай название бренда/продукта.\n" +
+                    "3. НЕ дублируй использованные seeds.\n" +
+                    "4. Фразы должны быть РЕАЛЬНЫМИ.\n\n" +
+                    "Использованные seeds: " + string.Join(", ", System.Linq.Enumerable.ToArray(usedSeeds)) + "\n\n" +
+                    "Уже найдено: " + existingList + "\n\n" +
+                    "Контент страницы:\n" + pageContext + "\n\n" +
+                    "Верни ТОЛЬКО JSON: {\"seeds\":[\"фраза1\",\"фраза2\"]}";
+
+                var seedMsgs = new object[]
+                {
+                    new { role = "system", content = "Ты SEO-аналитик. Отвечай ТОЛЬКО JSON." },
+                    new { role = "user", content = seedPrompt }
+                };
+
+                string seedJson = AskAi(seedMsgs, "json");
+
+                var seeds = new System.Collections.Generic.List<string>();
+                if (!string.IsNullOrEmpty(seedJson))
+                {
+                    try
+                    {
+                        var sj = Newtonsoft.Json.Linq.JObject.Parse(seedJson);
+                        var seedsArr = sj["seeds"] as Newtonsoft.Json.Linq.JArray;
+                        if (seedsArr != null)
+                            foreach (var s in seedsArr)
+                            {
+                                string sv = s.ToString().Trim();
+                                if (sv.Length > 0 && !usedSeeds.Contains(sv))
+                                {
+                                    seeds.Add(sv);
+                                    usedSeeds.Add(sv);
+                                }
+                            }
+                    }
+                    catch { }
+                }
+
+                log("  Seeds: " + seeds.Count);
+                if (seeds.Count == 0) break;
+
+                for (int si = 0; si < seeds.Count; si++)
+                {
+                    try { ctx.Cancel.ThrowIfCancellationRequested(); }
+                    catch { break; }
+
+                    string seed = seeds[si];
+                    var found = WordstatGetAll(seed);
+                    int added = 0;
+                    foreach (var kv in found)
+                    {
+                        if (kv.Value < minWordstatFreq) continue;
+                        if (!allKeys.ContainsKey(kv.Key))
+                        {
+                            allKeys[kv.Key] = kv.Value;
+                            added++;
+                        }
+                    }
+                    log("  Seed '" + seed + "': +" + added + " (всего " + allKeys.Count + ")");
+                    
+                }
+            }
+
+            log("Найдено запросов до фильтра: " + allKeys.Count);
+
+            // ============================================================
+            //  4. ИИ-ФИЛЬТР РЕЛЕВАНТНОСТИ
+            // ============================================================
+            log("");
+            log("── ЭТАП 2: ИИ-фильтр релевантности ──");
+
+            var sortedAll = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, int>>();
+            foreach (var kv in allKeys) sortedAll.Add(kv);
+            sortedAll.Sort((a, b) => b.Value.CompareTo(a.Value));
+
+            var candidatesForFilter = new System.Collections.Generic.List<string>();
+            for (int i = 0; i < sortedAll.Count; i++)
+                candidatesForFilter.Add(sortedAll[i].Key + "|||" + sortedAll[i].Value);
+
+            var relevantKeys = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
+
+            if (candidatesForFilter.Count > 0)
+            {
+                string filterPrompt =
+                    "Ты SEO-эксперт. Ниже — список ключевых запросов с частотой Wordstat.\n\n" +
+                    "НАША СТРАНИЦА:\n" +
+                    "URL: " + pageUrl + "\n" +
+                    "Title: " + pgTitle + "\n" +
+                    "Description: " + pgDesc + "\n" +
+                    "H1: " + pgH1 + "\n" +
+                    "Текст:\n" + (pageText != null ? pageText : "") + "\n\n" +
+                    "ЗАПРОСЫ (query|||частота):\n" +
+                    string.Join("\n", candidatesForFilter.ToArray()) + "\n\n" +
+                    "ЗАДАЧА: отфильтруй запросы, по которым НАША СТРАНИЦА РЕАЛЬНО может и должна продвигаться.\n\n" +
+                    "ПРАВИЛА:\n" +
+                    "1. Запрос должен быть по СМЫСЛУ близок ТЕМЕ нашей страницы.\n" +
+                    "2. Запрос должен быть релевантен ТЕМЕ страницы.\n" +
+                    "3. Отсей запросы про чужие темы (то, чего нет на странице).\n" +
+                    "4. Отсей слишком общие запросы, не привязанные к теме.\n" +
+                    "5. Отсей запросы, где мы не можем конкурировать (гиганты в топе).\n" +
+                    "6. Оставь максимум " + maxKeysFinal + " лучших.\n\n" +
+                    "Верни ТОЛЬКО JSON:\n" +
+                    "{\"relevant\":[{\"query\":\"...\",\"freq\":число,\"product_fit\":\"yes|no\",\"reason\":\"почему подходит или нет\"}]}";
+
+                var filterMsgs = new object[]
+                {
+                    new { role = "system", content = "Ты SEO-эксперт. Отвечай ТОЛЬКО JSON." },
+                    new { role = "user", content = filterPrompt }
+                };
+
+                string filterJson = AskAi(filterMsgs, "json");
+
+                if (!string.IsNullOrEmpty(filterJson))
+                {
+                    try
+                    {
+                        var fj = Newtonsoft.Json.Linq.JObject.Parse(filterJson);
+                        var relArr = fj["relevant"] as Newtonsoft.Json.Linq.JArray;
+                        if (relArr != null)
+                            foreach (var r in relArr)
+                            {
+                                string q = r["query"] != null ? r["query"].ToString() : "";
+                                int f = 0;
+                                if (r["freq"] != null) int.TryParse(r["freq"].ToString(), out f);
+                                string pf = r["product_fit"] != null ? r["product_fit"].ToString() : "";
+                                string rs = r["reason"] != null ? r["reason"].ToString() : "";
+
+                                if (q.Length > 0 && pf != "no")
+                                {
+                                    var kd = new System.Collections.Generic.Dictionary<string, object>();
+                                    kd["query"] = q;
+                                    kd["freq"] = f;
+                                    kd["product_fit"] = pf;
+                                    kd["reason"] = rs;
+                                    kd["serp_verdict"] = "not_checked";
+                                    kd["serp_reason"] = "";
+                                    kd["in_top30"] = "not_checked";
+                                    kd["top_position"] = 0;
+                                    kd["priority"] = "medium";
+                                    kd["competitors_prefetch"] = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, string>>();
+                                    relevantKeys.Add(kd);
+                                }
+                            }
+                    }
+                    catch { }
+                }
+            }
+
+            log("После ИИ-фильтра: " + relevantKeys.Count);
+
+            if (relevantKeys.Count == 0)
+            {
+                for (int i = 0; i < sortedAll.Count && i < maxKeysFinal; i++)
+                {
+                    var kd = new System.Collections.Generic.Dictionary<string, object>();
+                    kd["query"] = sortedAll[i].Key;
+                    kd["freq"] = sortedAll[i].Value;
+                    kd["product_fit"] = "not_checked";
+                    kd["reason"] = "(без фильтра)";
+                    kd["serp_verdict"] = "not_checked";
+                    kd["serp_reason"] = "";
+                    kd["in_top30"] = "not_checked";
+                    kd["top_position"] = 0;
+                    kd["priority"] = "medium";
+                    kd["competitors_prefetch"] = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, string>>();
+                    relevantKeys.Add(kd);
+                }
+            }
+
+            relevantKeys.Sort((a, b) =>
+                System.Convert.ToInt32(b["freq"]).CompareTo(System.Convert.ToInt32(a["freq"])));
+
+            // ============================================================
+            //  5. SERP-ПРОВЕРКА + TOP-30
+            // ============================================================
+            if (enableSerpCheck || enableTop30Check)
+            {
+                log("");
+                log("── ЭТАП 3: SERP-проверка + Top-30 ──");
+
+                for (int ki = 0; ki < relevantKeys.Count; ki++)
+                {
+                    try { ctx.Cancel.ThrowIfCancellationRequested(); }
+                    catch { break; }
+
+                    string kq = relevantKeys[ki]["query"].ToString();
+                    int kf = System.Convert.ToInt32(relevantKeys[ki]["freq"]);
+
+                    log("Проверка запроса " + (ki + 1) + "/" + relevantKeys.Count + ": '" + kq + "'");
+
+                    if (browserRestartEvery > 0 && browserRequests > 0 && browserRequests % browserRestartEvery == 0)
+    RestartBrowser();
+
+if (browser == null || !browser.IsBrowserAlive)
+    RestartBrowser();
+
+// Открываем главную Яндекса
+browser.Navigate("https://yandex.ru");
+wait(3);
+browserRequests++;
+
+// Проверка капчи до ввода запроса
+if (browser.CheckYandexCaptcha())
+{
+    log("  ⚠️ Капча до ввода запроса — решаем");
+    nxCaptchaHits++;
+    browser.SolveYandexCaptcha();
+    wait(2);
+    if (browser.CheckYandexCaptcha())
+    {
+        browser.SolveYandexCaptcha();
+        wait(2);
+    }
+    if (browser.CheckYandexCaptcha())
+    {
+        log("  ❌ Капча не решена, перезапуск браузера");
+        RestartBrowser();
+        browser.Navigate("https://yandex.ru");
+        wait(3);
+    }
+}
+
+// Находим поле поиска
+// Находим поле поиска — до 3 попыток с перезагрузкой
+IElement searchInput = null;
+int searchTry = 0;
+while (searchInput == null && searchTry < 3)
+{
+    searchTry++;
+
+    searchInput = browser.FindElementByAttribute("input", "name", "text", 0);
+    if (searchInput == null)
+    {
+        searchInput = browser.FindElementByAttribute("textarea", "name", "text", 0);
+    }
+
+    if (searchInput == null)
+    {
+        log("  ⚠️ Поле поиска не найдено, перезагрузка (попытка " + searchTry + "/3)");
+        browser.Navigate("https://yandex.ru");
+        wait(3);
+
+        if (browser.CheckYandexCaptcha())
+        {
+            log("  ⚠️ Капча после перезагрузки");
+            browser.SolveYandexCaptcha();
+            wait(2);
+            if (browser.CheckYandexCaptcha())
+            {
+                browser.SolveYandexCaptcha();
+                wait(2);
+            }
+        }
+    }
+}
+
+if (searchInput == null)
+{
+    log("  ❌ Поле поиска не найдено после 3 попыток, пропускаем запрос");
+    continue;
+}
+
+// Вводим запрос
+browser.ClickElement(searchInput);
+wait(1);
+browser.SendText(kq);
+wait(1);
+browser.SendEnter();
+wait(30);
+
+// Проверка капчи после ввода
+if (browser.CheckYandexCaptcha())
+{
+    log("  ⚠️ Капча после ввода запроса — решаем");
+    nxCaptchaHits++;
+    browser.SolveYandexCaptcha();
+    wait(2);
+    if (browser.CheckYandexCaptcha())
+    {
+        browser.SolveYandexCaptcha();
+        wait(2);
+    }
+}
+
+// Проверяем, что запрос набрался
+var checkInput = browser.FindElementByAttribute("input", "name", "text", 0);
+if (checkInput == null)
+{
+    checkInput = browser.FindElementByAttribute("textarea", "name", "text", 0);
+}
+if (checkInput != null)
+{
+    string currentValue = "";
+try { currentValue = checkInput.Attributes["value"]; } catch { }
+    if (string.IsNullOrEmpty(currentValue))
+    {
+        log("  ❌ Запрос не набрался, пропускаем");
+        continue;
+    }
+}
+
+string serpHtml = browser.PageHtml;
+var serpDoc = new HtmlAgilityPack.HtmlDocument();
+serpDoc.LoadHtml(serpHtml);
+
+var serpItems = serpDoc.DocumentNode.SelectNodes("//li[contains(@class,'serp-item')]");
+
+// Если выдача пустая — повторяем через перезапуск
+int nxCapTry = 0;
+while (serpItems == null && nxCapTry < 3)
+{
+    nxCapTry++;
+    log("  ⚠️ Выдача пустая — перезапуск браузера и повтор (" + nxCapTry + "/3)");
+    RestartBrowser();
+    wait(5);
+    browser.Navigate("https://yandex.ru");
+    wait(3);
+
+    searchInput = browser.FindElementByAttribute("input", "name", "text", 0);
+    if (searchInput == null)
+        searchInput = browser.FindElementByAttribute("textarea", "name", "text", 0);
+    if (searchInput == null) break;
+
+    browser.ClickElement(searchInput);
+    wait(1);
+    browser.SendText(kq);
+    wait(1);
+    browser.SendEnter();
+    wait(30);
+
+    if (browser.CheckYandexCaptcha())
+    {
+        nxCaptchaHits++;
+        browser.SolveYandexCaptcha();
+        wait(2);
+    }
+
+    serpHtml = browser.PageHtml;
+    serpDoc = new HtmlAgilityPack.HtmlDocument();
+    serpDoc.LoadHtml(serpHtml);
+    serpItems = serpDoc.DocumentNode.SelectNodes("//li[contains(@class,'serp-item')]");
+}
+
+                    if (serpItems != null)
+                    {
+                        try
+                        {
+                            var prefetched = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, string>>();
+                            int ourPos = 0;
+                            int scanPos = 0;
+
+                            foreach (var item in serpItems)
+                            {
+                                if (scanPos >= 30) break;
+                                var linkNode = item.SelectSingleNode(".//a[contains(@class,'OrganicTitle-Link')]");
+                                if (linkNode == null) continue;
+                                scanPos++;
+
+                                string foundUrl = linkNode.GetAttributeValue("href", "");
+                                string foundTitle = linkNode.InnerText.Trim();
+                                var snippetNode = item.SelectSingleNode(".//span[contains(@class,'OrganicTextContentSpan')]");
+                                string foundSnippet = snippetNode != null ? snippetNode.InnerText.Trim() : "";
+
+                                if (foundUrl.Length == 0) continue;
+
+                                if (!string.IsNullOrEmpty(pageDomain) &&
+                                    foundUrl.IndexOf(pageDomain, System.StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    // берём ПЕРВУЮ позицию нашего домена и запоминаем URL
+                                    if (ourPos == 0)
+                                    {
+                                        ourPos = scanPos;
+                                        relevantKeys[ki]["our_url"] = foundUrl;
+                                    }
+                                    continue;
+                                }
+
+                                if (foundUrl.IndexOf("yandex") >= 0) continue;
+
+                                var comp = new System.Collections.Generic.Dictionary<string, string>();
+                                comp["pos"] = scanPos.ToString();
+                                comp["url"] = foundUrl;
+                                comp["title"] = foundTitle;
+                                comp["snippet"] = foundSnippet;
+                                prefetched.Add(comp);
+                            }
+
+                            relevantKeys[ki]["competitors_prefetch"] = prefetched;
+                            relevantKeys[ki]["in_top30"] = ourPos > 0 ? "top" + ourPos : "no";
+                            relevantKeys[ki]["top_position"] = ourPos;
+                            log("  Top-30: наших=" + (ourPos > 0 ? "поз " + ourPos : "нет") + ", конкурентов сохранено=" + prefetched.Count);
+                        }
+                        catch { }
+                    }
+
+                    string serpVerdict = relevantKeys[ki]["serp_verdict"].ToString();
+                    string inTop30 = relevantKeys[ki]["in_top30"].ToString();
+                    int topPos = System.Convert.ToInt32(relevantKeys[ki]["top_position"]);
+
+                    string priority = "medium";
+                    if (serpVerdict == "no") priority = "skip";
+                    else if (serpVerdict == "yes" && topPos > 0) priority = "high";
+                    else if (serpVerdict == "yes") priority = "high";
+                    else if (serpVerdict == "maybe" && topPos > 0) priority = "high";
+                    else priority = "medium";
+
+                    relevantKeys[ki]["priority"] = priority;
+
+                    wait(delayBetweenSerp);
+                }
+            }
+
+            var finalKeys = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
+            for (int i = 0; i < relevantKeys.Count; i++)
+            {
+                if (relevantKeys[i]["priority"].ToString() != "skip")
+                    finalKeys.Add(relevantKeys[i]);
+            }
+
+            log("Финальных запросов (без skip): " + finalKeys.Count);
+
+            // ============================================================
+            //  НОВОЕ 4.5. ПОКРЫТИЕ ЗАПРОСОВ, ДИНАМИКА, ПОТЕНЦИАЛ
+            // ============================================================
+            string nxH2Joined = string.Join(" | ", h2List.ToArray());
+
+            if (!historyNew.ContainsKey(pageUrl))
+                historyNew[pageUrl] = new System.Collections.Generic.Dictionary<string, int>(System.StringComparer.OrdinalIgnoreCase);
+            System.Collections.Generic.Dictionary<string, int> nxOldForPage = historyOld.ContainsKey(pageUrl) ? historyOld[pageUrl] : null;
+
+            int nxPosTop3 = 0, nxPos10 = 0, nxPos30 = 0, nxPosOut = 0, nxPosUnk = 0;
+            double nxVisitsNow = 0;
+            double nxVisitsGain = 0;
+            var nxQuick = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
+
+            for (int nk = 0; nk < finalKeys.Count; nk++)
+            {
+                var nkd = finalKeys[nk];
+                string nkq = nkd["query"].ToString();
+                int nkf = System.Convert.ToInt32(nkd["freq"]);
+                int nkPos = System.Convert.ToInt32(nkd["top_position"]);
+                string nkChecked = nkd["in_top30"].ToString();
+
+                int nkCovTitle = NxCov(pgTitle, nkq);
+                int nkCovH1 = NxCov(pgH1, nkq);
+                int nkCovDesc = NxCov(pgDesc, nkq);
+                int nkCovH2 = NxCov(nxH2Joined, nkq);
+                int nkTextCnt = NxExactCount(pageText, nkq);
+                int nkCovText = nkTextCnt > 0 ? 2 : NxCov(pageText, nkq);
+
+                nkd["cov_title"] = nkCovTitle;
+                nkd["cov_h1"] = nkCovH1;
+                nkd["cov_desc"] = nkCovDesc;
+                nkd["cov_h2"] = nkCovH2;
+                nkd["cov_text_cnt"] = nkTextCnt;
+                nkd["cov_text"] = nkCovText;
+
+                var nkTodo = new System.Collections.Generic.List<string>();
+                if (nkCovTitle == 0) nkTodo.Add("Title");
+                if (nkCovH1 == 0) nkTodo.Add("H1");
+                if (nkCovDesc == 0) nkTodo.Add("Description");
+                if (nkCovH2 == 0) nkTodo.Add("H2");
+                if (nkTextCnt == 0) nkTodo.Add("текст");
+                nkd["todo"] = nkTodo.Count == 0 ? "✅ всё есть — усилить контентом и ссылками" : "добавить в: " + string.Join(", ", nkTodo.ToArray());
+
+                if (nkChecked == "not_checked") nxPosUnk++;
+                else if (nkPos <= 0) nxPosOut++;
+                else if (nkPos <= 3) nxPosTop3++;
+                else if (nkPos <= 10) nxPos10++;
+                else nxPos30++;
+
+                // визиты: freq × CTR позиции; потенциал — выход на уровень топ-3 (≈15% CTR). Это ОЦЕНКА.
+                double nkCur = (nkChecked != "not_checked") ? nkf * NxCtr(nkPos) : 0.0;
+                double nkGain = 0.0;
+                if (nkChecked != "not_checked")
+                {
+                    nkGain = nkf * 0.15 - nkCur;
+                    if (nkGain < 0) nkGain = 0;
+                }
+                nxVisitsNow += nkCur;
+                nxVisitsGain += nkGain;
+                nkd["visits_now"] = (int)System.Math.Round(nkCur);
+                nkd["opp"] = (int)System.Math.Round(nkGain);
+
+                // динамика к прошлому запуску
+                string nkDelta = "";
+                if (nxOldForPage != null && nxOldForPage.ContainsKey(nkq))
+                {
+                    int nkOld = nxOldForPage[nkq];
+                    if (nkOld > 0 && nkPos > 0)
+                    {
+                        int nkDiff = nkOld - nkPos;
+                        nkDelta = nkDiff > 0 ? "▲ +" + nkDiff : (nkDiff < 0 ? "▼ " + nkDiff : "＝");
+                    }
+                    else if (nkOld == 0 && nkPos > 0) nkDelta = "🆕 в топ-30";
+                    else if (nkOld > 0 && nkPos == 0 && nkChecked != "not_checked") nkDelta = "⬇ вылет из топ-30";
+                }
+                nkd["delta"] = nkDelta;
+
+                if (nkChecked != "not_checked") historyNew[pageUrl][nkq] = nkPos;
+                if (nkPos >= 4 && nkPos <= 30) nxQuick.Add(nkd);
+
+                if (!queryToPages.ContainsKey(nkq)) queryToPages[nkq] = new System.Collections.Generic.List<string>();
+                if (!queryToPages[nkq].Contains(pageUrl)) queryToPages[nkq].Add(pageUrl);
+
+                csvRows.AppendLine(NxCsv(pageUrl) + ";" + NxCsv(nkq) + ";" + nkf + ";" + nkd["priority"] + ";" +
+                    (nkPos > 0 ? nkPos.ToString() : "") + ";" + NxCsv(nkDelta) + ";" +
+                    (int)System.Math.Round(nkCur) + ";" + (int)System.Math.Round(nkGain) + ";" +
+                    NxYn(nkCovTitle) + ";" + NxYn(nkCovH1) + ";" + NxYn(nkCovDesc) + ";" + NxYn(nkCovH2) + ";" + nkTextCnt);
+            }
+
+            nxQuick.Sort((nxQa, nxQb) => System.Convert.ToInt32(nxQb["opp"]).CompareTo(System.Convert.ToInt32(nxQa["opp"])));
+            if (nxQuick.Count > 8) nxQuick = nxQuick.GetRange(0, 8);
+
+            // ============================================================
+            //  6. АНАЛИЗ КОНКУРЕНТОВ
+            // ============================================================
+            log("");
+            log("── ЭТАП 4: Анализ конкурентов по всем запросам ──");
+
+            var allCompetitorData = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
+
+            int totalCompWords = 0;
+            int totalCompH2 = 0;
+            int totalCompImgs = 0;
+            int totalCompSchema = 0;
+            int totalCompFaq = 0;
+            int totalCompChecked = 0;
+
+            var nxSeenComp = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+            var nxGap = new System.Collections.Generic.Dictionary<string, int>(System.StringComparer.OrdinalIgnoreCase);
+
+            for (int ti = 0; ti < finalKeys.Count; ti++)
+            {
+                try { ctx.Cancel.ThrowIfCancellationRequested(); }
+                catch { break; }
+
+                string tk = finalKeys[ti]["query"].ToString();
+                int tkFreq = System.Convert.ToInt32(finalKeys[ti]["freq"]);
+                string tkPriority = finalKeys[ti]["priority"].ToString();
+
+                log("");
+                log("── Запрос " + (ti + 1) + "/" + finalKeys.Count + ": '" + tk + "' (" + tkFreq + ", " + tkPriority + ")");
+
+                var prefetched = finalKeys[ti]["competitors_prefetch"]
+                    as System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, string>>;
+
+                var competitors = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
+
+                if (prefetched != null && prefetched.Count > 0)
+                {
+                    int pos = 0;
+                    foreach (var comp in prefetched)
+                    {
+                        if (pos >= topCompetitors) break;
+                        pos++;
+
+                        var c = new System.Collections.Generic.Dictionary<string, object>();
+                        c["pos"] = pos;
+                        c["url"] = comp["url"];
+                        c["title"] = comp["title"];
+                        c["snippet"] = comp["snippet"];
+                        competitors.Add(c);
+                    }
+                    log("  Использую сохранённых конкурентов: " + competitors.Count);
+                }
+                else
+                {
+                    log("  Сохранённых нет, иду в SERP заново");
+
+if (browserRestartEvery > 0 && browserRequests > 0 && browserRequests % browserRestartEvery == 0)
+    RestartBrowser();
+
+if (browser == null || !browser.IsBrowserAlive)
+    RestartBrowser();
+
+// Открываем главную Яндекса
+browser.Navigate("https://yandex.ru");
+wait(3);
+browserRequests++;
+
+// Проверка капчи до ввода
+if (browser.CheckYandexCaptcha())
+{
+    log("  ⚠️ Капча до ввода запроса — решаем");
+    nxCaptchaHits++;
+    browser.SolveYandexCaptcha();
+    wait(2);
+    if (browser.CheckYandexCaptcha())
+    {
+        browser.SolveYandexCaptcha();
+        wait(2);
+    }
+}
+
+// Находим поле поиска
+// Находим поле поиска — до 3 попыток с перезагрузкой
+IElement searchInput2 = null;
+int searchTry2 = 0;
+while (searchInput2 == null && searchTry2 < 3)
+{
+    searchTry2++;
+
+    searchInput2 = browser.FindElementByAttribute("input", "name", "text", 0);
+    if (searchInput2 == null)
+    {
+        searchInput2 = browser.FindElementByAttribute("textarea", "name", "text", 0);
+    }
+
+    if (searchInput2 == null)
+    {
+        log("  ⚠️ Поле поиска не найдено, перезагрузка (попытка " + searchTry2 + "/3)");
+        browser.Navigate("https://yandex.ru");
+        wait(3);
+
+        if (browser.CheckYandexCaptcha())
+        {
+            log("  ⚠️ Капча после перезагрузки");
+            browser.SolveYandexCaptcha();
+            wait(2);
+            if (browser.CheckYandexCaptcha())
+            {
+                browser.SolveYandexCaptcha();
+                wait(2);
+            }
+        }
+    }
+}
+
+if (searchInput2 == null)
+{
+    log("  ❌ Поле поиска не найдено после 3 попыток");
+    continue;
+}
+
+// Вводим запрос
+browser.ClickElement(searchInput2);
+wait(1);
+browser.SendText(tk);
+wait(1);
+browser.SendEnter();
+wait(30);
+
+// Проверка капчи после ввода
+if (browser.CheckYandexCaptcha())
+{
+    log("  ⚠️ Капча после ввода запроса — решаем");
+    nxCaptchaHits++;
+    browser.SolveYandexCaptcha();
+    wait(2);
+    if (browser.CheckYandexCaptcha())
+    {
+        browser.SolveYandexCaptcha();
+        wait(2);
+    }
+}
+
+string serpHtml2 = browser.PageHtml;
+var serpDoc2 = new HtmlAgilityPack.HtmlDocument();
+serpDoc2.LoadHtml(serpHtml2);
+
+var serpItems2 = serpDoc2.DocumentNode.SelectNodes("//li[contains(@class,'serp-item')]");
+
+                    if (serpItems2 != null)
+                    {
+                        int pos = 0;
+                        foreach (var item in serpItems2)
+                        {
+                            if (pos >= topCompetitors) break;
+
+                            var linkNode = item.SelectSingleNode(".//a[contains(@class,'OrganicTitle-Link')]");
+                            if (linkNode == null) continue;
+
+                            string compUrl = linkNode.GetAttributeValue("href", "");
+                            string compTitle = linkNode.InnerText.Trim();
+
+                            var snippetNode = item.SelectSingleNode(".//span[contains(@class,'OrganicTextContentSpan')]");
+                            string compSnippet = snippetNode != null ? snippetNode.InnerText.Trim() : "";
+
+                            if (compUrl.Length == 0 || compUrl.IndexOf("yandex") >= 0) continue;
+
+                            pos++;
+
+                            var comp = new System.Collections.Generic.Dictionary<string, object>();
+                            comp["pos"] = pos;
+                            comp["url"] = compUrl;
+                            comp["title"] = compTitle;
+                            comp["snippet"] = compSnippet;
+                            competitors.Add(comp);
+                        }
+                    }
+
+                    log("  Найдено конкурентов: " + competitors.Count);
+                }
+
+                for (int ci = 0; ci < competitors.Count; ci++)
+                {
+                    var comp = competitors[ci];
+                    string compUrl = comp["url"].ToString();
+
+                    log("  К" + (ci + 1) + ": " + compUrl);
+
+                    string compHtml = "";
+                    if (compHtmlCache.ContainsKey(compUrl))
+                    {
+                        compHtml = compHtmlCache[compUrl];
+                    }
+                    else
+                    {
+                        try
+                        {
+                            using (var wc = new System.Net.WebClient())
+                            {
+                                wc.Encoding = System.Text.Encoding.UTF8;
+                                wc.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+                                compHtml = wc.DownloadString(compUrl);
+                            }
+                        }
+                        catch { }
+                        if (compHtml == null) compHtml = "";
+                        compHtmlCache[compUrl] = compHtml;
+                    }
+
+                    var cDoc = new HtmlAgilityPack.HtmlDocument();
+                    cDoc.LoadHtml(compHtml);
+
+                    string compMetaTitle = "";
+                    var cmt = cDoc.DocumentNode.SelectSingleNode("//title");
+                    if (cmt != null) compMetaTitle = cmt.InnerText.Trim();
+
+                    string compMetaDesc = "";
+                    var cmd = cDoc.DocumentNode.SelectSingleNode("//meta[@name='description']");
+                    if (cmd != null) compMetaDesc = cmd.GetAttributeValue("content", "").Trim();
+
+                    string compH1 = "";
+                    var ch1 = cDoc.DocumentNode.SelectSingleNode("//h1");
+                    if (ch1 != null) compH1 = ch1.InnerText.Trim();
+
+                    var compH2List = new System.Collections.Generic.List<string>();
+                    var ch2 = cDoc.DocumentNode.SelectNodes("//h2");
+                    if (ch2 != null)
+                        foreach (var n in ch2)
+                        {
+                            var t = n.InnerText.Trim();
+                            if (t.Length > 0) compH2List.Add(t);
+                        }
+
+                    int compWords = 0;
+                    {
+                        var nxCDocW = new HtmlAgilityPack.HtmlDocument();
+                        nxCDocW.LoadHtml(compHtml);
+                        compWords = NxWordCount(nxCDocW);
+                    }
+                    bool compFetchOk = compHtml.Length > 500 && compWords >= minCompTextWords;
+
+                    int compImgs = 0;
+                    int compImgsAlt = 0;
+                    var cimgs = cDoc.DocumentNode.SelectNodes("//img");
+                    if (cimgs != null)
+                    {
+                        compImgs = cimgs.Count;
+                        foreach (var img in cimgs)
+                        {
+                            var alt = img.GetAttributeValue("alt", "");
+                            if (!string.IsNullOrEmpty(alt)) compImgsAlt++;
+                        }
+                    }
+
+                    bool compHasSchema = false;
+                    var cSchema = cDoc.DocumentNode.SelectNodes("//script[@type='application/ld+json']");
+                    if (cSchema != null && cSchema.Count > 0) compHasSchema = true;
+
+                    bool compHasFaq = compHtml.IndexOf("faq", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                      compHtml.IndexOf("частые вопросы", System.StringComparison.OrdinalIgnoreCase) >= 0;
+
+                    // в средние идут только загрузившиеся страницы и каждый конкурент — один раз
+                    if (compFetchOk && nxSeenComp.Add(compUrl))
+                    {
+                        totalCompWords += compWords;
+                        totalCompH2 += compH2List.Count;
+                        totalCompImgs += compImgs;
+                        if (compHasSchema) totalCompSchema++;
+                        if (compHasFaq) totalCompFaq++;
+                        totalCompChecked++;
+
+                        // слова-пробелы: какие слова используют конкуренты в Title/H1/H2
+                        var nxGapSeen = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+                        string nxGapSrc = compMetaTitle + " " + compH1 + " " + string.Join(" ", compH2List.ToArray());
+                        var nxGapTokens = NxTokens(nxGapSrc);
+                        for (int nxGi = 0; nxGi < nxGapTokens.Count; nxGi++)
+                        {
+                            string nxTok = nxGapTokens[nxGi];
+                            if (nxTok.Length < 5 || nxStop.Contains(nxTok)) continue;
+                            if (!nxGapSeen.Add(nxTok)) continue;
+                            if (nxGap.ContainsKey(nxTok)) nxGap[nxTok]++; else nxGap[nxTok] = 1;
+                        }
+                    }
+                    comp["fetchOk"] = compFetchOk;
+
+                    var checklist = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, string>>();
+
+                    bool tkInOurTitle = pgTitle.ToLower().IndexOf(tk.ToLower()) >= 0;
+                    bool tkInTheirTitle = compMetaTitle.ToLower().IndexOf(tk.ToLower()) >= 0;
+
+                    checklist.Add(new System.Collections.Generic.Dictionary<string, string>
+                    {
+                        {"param", "Title содержит запрос"},
+                        {"ours", tkInOurTitle ? "✅ да" : "❌ нет"},
+                        {"theirs", tkInTheirTitle ? "✅ да" : "❌ нет"},
+                        {"verdict", !tkInOurTitle && tkInTheirTitle ? "❌ добавить запрос в Title" : (tkInOurTitle ? "✅ ок" : "⚠️ ни у кого")}
+                    });
+
+                    string ourT = (pgTitle.Length >= 30 && pgTitle.Length <= 60) ? "ok" : "bad";
+                    string theirT = (compMetaTitle.Length >= 30 && compMetaTitle.Length <= 60) ? "ok" : "bad";
+                    checklist.Add(new System.Collections.Generic.Dictionary<string, string>
+                    {
+                        {"param", "Длина Title"},
+                        {"ours", pgTitle.Length + " симв. (" + ourT + ")"},
+                        {"theirs", compMetaTitle.Length + " симв. (" + theirT + ")"},
+                        {"verdict", ourT == "ok" ? "✅ ок" : "❌ привести к 30-60 симв."}
+                    });
+
+                    bool tkInOurH1 = pgH1.ToLower().IndexOf(tk.ToLower()) >= 0;
+                    checklist.Add(new System.Collections.Generic.Dictionary<string, string>
+                    {
+                        {"param", "H1 содержит запрос"},
+                        {"ours", tkInOurH1 ? "✅ да" : (pgH1.Length > 0 ? "❌ нет" : "❌ нет H1")},
+                        {"theirs", compH1.ToLower().IndexOf(tk.ToLower()) >= 0 ? "✅ да" : "❌ нет"},
+                        {"verdict", !tkInOurH1 ? "❌ добавить ключ в H1" : "✅ ок"}
+                    });
+
+                    checklist.Add(new System.Collections.Generic.Dictionary<string, string>
+                    {
+                        {"param", "Слов"},
+                        {"ours", wordCount.ToString()},
+                        {"theirs", compWords.ToString()},
+                        {"verdict", compWords > wordCount ? "❌ расширить до " + (compWords + 200) : "✅ ок"}
+                    });
+
+                    checklist.Add(new System.Collections.Generic.Dictionary<string, string>
+                    {
+                        {"param", "H2"},
+                        {"ours", h2List.Count.ToString()},
+                        {"theirs", compH2List.Count.ToString()},
+                        {"verdict", compH2List.Count > h2List.Count ? "❌ добавить H2 (у них " + compH2List.Count + ")" : "✅ ок"}
+                    });
+
+                    checklist.Add(new System.Collections.Generic.Dictionary<string, string>
+                    {
+                        {"param", "Картинки"},
+                        {"ours", imgCount + " (alt: " + imgWithAlt + ")"},
+                        {"theirs", compImgs + " (alt: " + compImgsAlt + ")"},
+                        {"verdict", compImgs > imgCount ? "❌ добавить картинок" : "✅ ок"}
+                    });
+
+                    bool tkInOurDesc = pgDesc.ToLower().IndexOf(tk.ToLower()) >= 0;
+                    checklist.Add(new System.Collections.Generic.Dictionary<string, string>
+                    {
+                        {"param", "Description содержит запрос"},
+                        {"ours", tkInOurDesc ? "✅ да" : "❌ нет"},
+                        {"theirs", compMetaDesc.ToLower().IndexOf(tk.ToLower()) >= 0 ? "✅ да" : "❌ нет"},
+                        {"verdict", !tkInOurDesc ? "❌ добавить запрос" : "✅ ок"}
+                    });
+
+                    checklist.Add(new System.Collections.Generic.Dictionary<string, string>
+                    {
+                        {"param", "Schema.org"},
+                        {"ours", schemaCount > 0 ? "✅ есть" : "❌ нет"},
+                        {"theirs", compHasSchema ? "✅ есть" : "❌ нет"},
+                        {"verdict", schemaCount == 0 && compHasSchema ? "❌ добавить Schema" : "✅ ок"}
+                    });
+
+                    checklist.Add(new System.Collections.Generic.Dictionary<string, string>
+                    {
+                        {"param", "FAQ"},
+                        {"ours", hasFaq ? "✅ есть" : "❌ нет"},
+                        {"theirs", compHasFaq ? "✅ есть" : "❌ нет"},
+                        {"verdict", !hasFaq && compHasFaq ? "❌ добавить FAQ" : "✅ ок"}
+                    });
+
+                    comp["metaTitle"] = compMetaTitle;
+                    comp["metaDesc"] = compMetaDesc;
+                    comp["h1"] = compH1;
+                    comp["h2List"] = compH2List;
+                    comp["words"] = compWords;
+                    comp["imgs"] = compImgs;
+                    comp["imgsAlt"] = compImgsAlt;
+                    comp["hasSchema"] = compHasSchema;
+                    comp["hasFaq"] = compHasFaq;
+                    comp["checklist"] = checklist;
+
+                    wait(1);
+                }
+
+                string compsForAi = "";
+                for (int ci = 0; ci < competitors.Count; ci++)
+                {
+                    var c = competitors[ci];
+                    compsForAi += "К" + c["pos"] + ": " + c["url"] + "\n";
+                    compsForAi += "  Title: " + (c.ContainsKey("metaTitle") ? c["metaTitle"].ToString() : "") + "\n";
+                    compsForAi += "  H1: " + (c.ContainsKey("h1") ? c["h1"].ToString() : "") + "\n";
+                    string h2Str = "";
+                    if (c.ContainsKey("h2List") && c["h2List"] is System.Collections.Generic.List<string>)
+                        h2Str = string.Join("; ", ((System.Collections.Generic.List<string>)c["h2List"]).ToArray());
+                    compsForAi += "  H2: " + h2Str + "\n";
+                    compsForAi += "  Слов: " + (c.ContainsKey("words") ? c["words"].ToString() : "0") + "\n\n";
+                }
+
+                string ekPrompt =
+                    "Ты SEO-эксперт. Запрос: '" + tk + "' (частота " + tkFreq + ").\n\n" +
+                    "НАША СТРАНИЦА:\n" + pageContextShort + "\n" +
+                    "Конкуренты:\n" + compsForAi + "\n" +
+                    "Верни ТОЛЬКО JSON: {\n" +
+                    "\"extra_keys\":[\"5-10 релевантных запросов из заголовков конкурентов, которых нет у нас\"],\n" +
+                    "\"their_advantages\":[\"конкретное преимущество конкурентов по этому запросу\"],\n" +
+                    "\"checklist\":[\"конкретное действие для внедрения\"]\n" +
+                    "}\n\n" +
+                    "ВАЖНО: не выдумывай функции/факты, которых нет на нашей странице. Только то, что реально относится к теме.";
+
+                var ekMsgs = new object[]
+                {
+                    new { role = "system", content = "Ты SEO-эксперт. Отвечай ТОЛЬКО JSON." },
+                    new { role = "user", content = ekPrompt }
+                };
+
+                string ekJson = AskAi(ekMsgs, "json");
+
+                var extraKeys = new System.Collections.Generic.List<string>();
+                var theirAdv = new System.Collections.Generic.List<string>();
+                var chkAI = new System.Collections.Generic.List<string>();
+
+                if (!string.IsNullOrEmpty(ekJson))
+                {
+                    try
+                    {
+                        var ekj = Newtonsoft.Json.Linq.JObject.Parse(ekJson);
+                        var ekA = ekj["extra_keys"] as Newtonsoft.Json.Linq.JArray;
+                        if (ekA != null) foreach (var e in ekA) extraKeys.Add(e.ToString());
+                        var taA = ekj["their_advantages"] as Newtonsoft.Json.Linq.JArray;
+                        if (taA != null) foreach (var e in taA) theirAdv.Add(e.ToString());
+                        var clA = ekj["checklist"] as Newtonsoft.Json.Linq.JArray;
+                        if (clA != null) foreach (var e in clA) chkAI.Add(e.ToString());
+                    }
+                    catch { }
+                }
+
+                var ekwf = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
+                for (int ei = 0; ei < extraKeys.Count; ei++)
+                {
+                    string ek = extraKeys[ei];
+                    int ekFreq = WordstatGetFreq(ek);
+                    if (ekFreq < 50) { wait(1); continue; }
+
+                    var ekd = new System.Collections.Generic.Dictionary<string, object>();
+                    ekd["key"] = ek;
+                    ekd["freq"] = ekFreq;
+                    ekwf.Add(ekd);
+
+                }
+
+                var entry = new System.Collections.Generic.Dictionary<string, object>();
+                entry["query"] = tk;
+                entry["freq"] = tkFreq;
+                entry["priority"] = tkPriority;
+                entry["product_fit"] = finalKeys[ti]["product_fit"];
+                entry["reason"] = finalKeys[ti]["reason"];
+                entry["serp_verdict"] = finalKeys[ti]["serp_verdict"];
+                entry["serp_reason"] = finalKeys[ti]["serp_reason"];
+                entry["in_top30"] = finalKeys[ti]["in_top30"];
+                entry["top_position"] = finalKeys[ti]["top_position"];
+                entry["competitors"] = competitors;
+                entry["extraKeysWithFreq"] = ekwf;
+                entry["theirAdvantages"] = theirAdv;
+                entry["aiChecklist"] = chkAI;
+                allCompetitorData.Add(entry);
+            }
+
+            int avgCompWords = totalCompChecked > 0 ? totalCompWords / totalCompChecked : 0;
+            int avgCompH2 = totalCompChecked > 0 ? totalCompH2 / totalCompChecked : 0;
+            int avgCompImgs = totalCompChecked > 0 ? totalCompImgs / totalCompChecked : 0;
+            int compSchemaPercent = totalCompChecked > 0 ? (totalCompSchema * 100 / totalCompChecked) : 0;
+            int compFaqPercent = totalCompChecked > 0 ? (totalCompFaq * 100 / totalCompChecked) : 0;
+
+            var nxGapList = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, int>>();
+            int nxGapMin = totalCompChecked >= 8 ? 3 : 2;
+            string nxOurLow = (pageText != null ? pageText : "").ToLower() + " " + pgTitle.ToLower() + " " + pgH1.ToLower();
+            foreach (var nxKv in nxGap)
+            {
+                if (nxKv.Value < nxGapMin) continue;
+                if (nxOurLow.IndexOf(NxStem(nxKv.Key), System.StringComparison.Ordinal) >= 0) continue;
+                nxGapList.Add(nxKv);
+            }
+            nxGapList.Sort((nxGa, nxGb) => nxGb.Value.CompareTo(nxGa.Value));
+
+            // ============================================================
+            //  7. ГОТОВЫЕ МАТЕРИАЛЫ
+            // ============================================================
+            log("");
+            log("── ЭТАП 5: Готовые материалы ──");
+
+            string finalKeysList = "";
+            for (int i = 0; i < finalKeys.Count && i < 20; i++)
+                finalKeysList += finalKeys[i]["query"] + " (" + finalKeys[i]["freq"] + "), ";
+
+            string pageTextForRm = pageText != null ? pageText : "";
+
+            string rmPrompt =
+                "Ты профессиональный SEO-эксперт. Дай ПОЛНЫЕ ГОТОВЫЕ материалы для страницы:\n" + pageUrl + "\n\n" +
+                "КОНТЕКСТ СТРАНИЦЫ:\n" +
+                "Title: " + pgTitle + " (" + pgTitle.Length + ")\n" +
+                "Description: " + pgDesc + " (" + pgDesc.Length + ")\n" +
+                "H1: " + pgH1 + "\n" +
+                "H2: " + string.Join("; ", h2List.ToArray()) + "\n" +
+                "H3: " + string.Join("; ", h3List.ToArray()) + "\n" +
+                "Слов: " + wordCount + " | Schema: " + (schemaCount > 0 ? "есть" : "нет") + " | FAQ: " + (hasFaq ? "есть" : "нет") + "\n\n" +
+                "СУЩЕСТВУЮЩИЙ КОНТЕНТ СТРАНИЦЫ:\n" + pageTextForRm + "\n\n" +
+                "РЕАЛЬНЫЕ ЗАПРОСЫ С ЧАСТОТОЙ:\n" + finalKeysList + "\n\n" +
+                "🔴 БЕЗ ВЫДУМОК. Пиши только то, что реально относится к теме страницы.\n\n" +
+                "Верни ТОЛЬКО JSON:\n" +
+                "{\n" +
+                "\"title_options\":[\"5 вариантов до 60 символов\"],\n" +
+                "\"description_options\":[\"3 варианта 70-160 символов\"],\n" +
+                "\"h1_options\":[\"3 варианта\"],\n" +
+                "\"h2_to_add\":[\"10 H2\"],\n" +
+                "\"paragraphs_to_add\":[{\"keys\":\"ключ1, ключ2\",\"heading\":\"H2\",\"html\":\"<h2>...</h2><p>...</p>\"}],\n" +
+                "\"faq\":[{\"question\":\"...\",\"answer\":\"...\"}],\n" +
+                "\"lsi_words\":[\"20-30 LSI слов\"],\n" +
+                "\"schema_org_jsonld\":\"валидный JSON-LD без <script>\"\n" +
+                "}";
+
+            var rmMsgs = new object[]
+            {
+                new { role = "system", content = "Ты SEO-эксперт. Отвечай ТОЛЬКО валидным JSON." },
+                new { role = "user", content = rmPrompt }
+            };
+
+            string rmJson = AskAi(rmMsgs, "json");
+
+            // ============================================================
+            //  7.1. E-A-T
+            // ============================================================
+            log("");
+            log("── ЭТАП 6: E-A-T ──");
+
+            bool eatHasAuthor = pageHtmlContent.IndexOf("author", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                pageHtmlContent.IndexOf("автор", System.StringComparison.OrdinalIgnoreCase) >= 0;
+            bool eatHasDate = pageHtmlContent.IndexOf("datePublished", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                              pageHtmlContent.IndexOf("dateModified", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                              pageHtmlContent.IndexOf("published", System.StringComparison.OrdinalIgnoreCase) >= 0;
+            bool eatHasContacts = pageHtmlContent.IndexOf("контакт", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  pageHtmlContent.IndexOf("contact", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  pageHtmlContent.IndexOf("телефон", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  pageHtmlContent.IndexOf("+7", System.StringComparison.OrdinalIgnoreCase) >= 0;
+            bool eatHasLegal = pageHtmlContent.IndexOf("ооо", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                               pageHtmlContent.IndexOf("инн", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                               pageHtmlContent.IndexOf("огрн", System.StringComparison.OrdinalIgnoreCase) >= 0;
+            bool eatHasAbout = pageHtmlContent.IndexOf("/about", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                               pageHtmlContent.IndexOf("о нас", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                               pageHtmlContent.IndexOf("о компании", System.StringComparison.OrdinalIgnoreCase) >= 0;
+
+            int eatExternalRefs = 0;
+            var eatLinks = doc.DocumentNode.SelectNodes("//a[@href]");
+            if (eatLinks != null)
+            {
+                foreach (var a in eatLinks)
+                {
+                    var href = a.GetAttributeValue("href", "");
+                    if (href.StartsWith("http") && !string.IsNullOrEmpty(pageDomain) &&
+                        href.IndexOf(pageDomain, System.StringComparison.OrdinalIgnoreCase) < 0)
+                        eatExternalRefs++;
+                }
+            }
+
+            string eatPrompt =
+                "Ты SEO-эксперт по E-A-T.\n\n" +
+                "СТРАНИЦА:\n" + pageContextShort + "\n\n" +
+                "СИГНАЛЫ:\n" +
+                "- Автор: " + (eatHasAuthor ? "да" : "нет") + "\n" +
+                "- Дата: " + (eatHasDate ? "да" : "нет") + "\n" +
+                "- Контакты: " + (eatHasContacts ? "да" : "нет") + "\n" +
+                "- Юр.инфо: " + (eatHasLegal ? "да" : "нет") + "\n" +
+                "- О нас: " + (eatHasAbout ? "да" : "нет") + "\n" +
+                "- Внешних ссылок: " + eatExternalRefs + "\n\n" +
+                "Верни ТОЛЬКО JSON:\n" +
+                "{\n" +
+                "\"score\": число 0-100,\n" +
+                "\"problems\":[\"...\"],\n" +
+                "\"recommendations\":[{\"problem\":\"...\",\"solution\":\"...\",\"example\":\"...\"}],\n" +
+                "\"author_block_example\":\"...\",\n" +
+                "\"trust_signals_to_add\":[\"...\"]\n" +
+                "}";
+
+            var eatMsgs = new object[]
+            {
+                new { role = "system", content = "Ты E-A-T эксперт. Отвечай ТОЛЬКО JSON." },
+                new { role = "user", content = eatPrompt }
+            };
+
+            string eatJson = AskAi(eatMsgs, "json");
+            log("E-A-T: " + (!string.IsNullOrEmpty(eatJson) ? "да" : "нет"));
+
+            // ============================================================
+            //  7.2. GEO
+            // ============================================================
+            log("");
+            log("── ЭТАП 7: GEO ──");
+
+            var geoProbes = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
+            if (enableGeoAiCheck && finalKeys.Count > 0)
+            {
+                int probesCount = finalKeys.Count < 3 ? finalKeys.Count : 3;
+                for (int gi = 0; gi < probesCount; gi++)
+                {
+                    try { ctx.Cancel.ThrowIfCancellationRequested(); }
+                    catch { break; }
+
+                    string gq = finalKeys[gi]["query"].ToString();
+                    log("  GEO-проверка: '" + gq + "'");
+
+                    if (browser == null || !browser.IsBrowserAlive)
+                        RestartBrowser();
+
+                    if (browser == null || !browser.IsBrowserAlive)
+    RestartBrowser();
+
+// Открываем главную Яндекса
+browser.Navigate("https://yandex.ru");
+wait(3);
+browserRequests++;
+
+// Проверка капчи до ввода
+if (browser.CheckYandexCaptcha())
+{
+    log("  ⚠️ GEO: капча до ввода — решаем");
+    nxCaptchaHits++;
+    browser.SolveYandexCaptcha();
+    wait(2);
+    if (browser.CheckYandexCaptcha())
+    {
+        browser.SolveYandexCaptcha();
+        wait(2);
+    }
+}
+
+// Находим поле поиска — до 3 попыток с перезагрузкой
+IElement searchInputGeo = null;
+int searchTryGeo = 0;
+while (searchInputGeo == null && searchTryGeo < 3)
+{
+    searchTryGeo++;
+
+    searchInputGeo = browser.FindElementByAttribute("input", "name", "text", 0);
+    if (searchInputGeo == null)
+    {
+        searchInputGeo = browser.FindElementByAttribute("textarea", "name", "text", 0);
+    }
+
+    if (searchInputGeo == null)
+    {
+        log("  ⚠️ GEO: поле поиска не найдено, перезагрузка (попытка " + searchTryGeo + "/3)");
+        browser.Navigate("https://yandex.ru");
+        wait(3);
+
+        if (browser.CheckYandexCaptcha())
+        {
+            log("  ⚠️ GEO: капча после перезагрузки");
+            browser.SolveYandexCaptcha();
+            wait(2);
+            if (browser.CheckYandexCaptcha())
+            {
+                browser.SolveYandexCaptcha();
+                wait(2);
+            }
+        }
+    }
+}
+
+if (searchInputGeo == null)
+{
+    log("  ❌ GEO: поле поиска не найдено после 3 попыток, пропускаем");
+    continue;
+}
+
+// Вводим запрос
+browser.ClickElement(searchInputGeo);
+wait(1);
+browser.SendText(gq);
+wait(1);
+browser.SendEnter();
+wait(30);
+
+// Проверка капчи после ввода
+if (browser.CheckYandexCaptcha())
+{
+    log("  ⚠️ GEO: капча после ввода — решаем");
+    nxCaptchaHits++;
+    browser.SolveYandexCaptcha();
+    wait(2);
+    if (browser.CheckYandexCaptcha())
+    {
+        browser.SolveYandexCaptcha();
+        wait(2);
+    }
+}
+
+string geoHtml = browser.PageHtml;
+
+                    bool hasAiAnswer = geoHtml.IndexOf("Нейро", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       geoHtml.IndexOf("ai-answer", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       geoHtml.IndexOf("generative", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       geoHtml.IndexOf("YandexGPT", System.StringComparison.OrdinalIgnoreCase) >= 0;
+
+                    bool ourDomainInAi = false;
+                    if (hasAiAnswer && !string.IsNullOrEmpty(pageDomain))
+                        ourDomainInAi = geoHtml.IndexOf(pageDomain, System.StringComparison.OrdinalIgnoreCase) >= 0;
+
+                    var gd = new System.Collections.Generic.Dictionary<string, object>();
+                    gd["query"] = gq;
+                    gd["has_ai_answer"] = hasAiAnswer ? "yes" : "no";
+                    gd["our_domain_in_ai"] = ourDomainInAi ? "yes" : "no";
+                    geoProbes.Add(gd);
+
+                    wait(delayBetweenSerp);
+                }
+            }
+
+            string geoPrompt =
+                "Ты эксперт по GEO (Generative Engine Optimization).\n\n" +
+                "СТРАНИЦА:\n" + pageContextShort + "\n\n" +
+                "КЛЮЧИ:\n" + finalKeysList + "\n\n" +
+                "ПРОВЕРКА В НЕЙРО:\n" +
+                (geoProbes.Count > 0
+                    ? string.Join("\n", System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(geoProbes, p => "  '" + p["query"] + "': AI=" + p["has_ai_answer"] + ", наш домен=" + p["our_domain_in_ai"])))
+                    : "  (не проверялось)") + "\n\n" +
+                "Верни ТОЛЬКО JSON:\n" +
+                "{\n" +
+                "\"score\": число 0-100,\n" +
+                "\"problems\":[\"...\"],\n" +
+                "\"recommendations\":[{\"problem\":\"...\",\"solution\":\"...\",\"example\":\"...\"}],\n" +
+                "\"citable_facts\":[\"...\"],\n" +
+                "\"qa_pairs_for_ai\":[{\"question\":\"...\",\"answer\":\"...\"}],\n" +
+                "\"structure_advice\":[\"...\"]\n" +
+                "}";
+
+            var geoMsgs = new object[]
+            {
+                new { role = "system", content = "Ты GEO-эксперт. Отвечай ТОЛЬКО JSON." },
+                new { role = "user", content = geoPrompt }
+            };
+
+            string geoJson = AskAi(geoMsgs, "json");
+            log("GEO: " + (!string.IsNullOrEmpty(geoJson) ? "да" : "нет"));
+
+            // ============================================================
+            //  7.3. Внутренние ссылки
+            // ============================================================
+            log("");
+            log("── ЭТАП 8: Внутренние ссылки ──");
+
+            var existingInternalLinks = new System.Collections.Generic.List<string>();
+            if (eatLinks != null)
+            {
+                foreach (var a in eatLinks)
+                {
+                    var href = a.GetAttributeValue("href", "");
+                    if (string.IsNullOrEmpty(href)) continue;
+                    if (href.StartsWith("#") || href.StartsWith("mailto:") || href.StartsWith("tel:")) continue;
+                    if (href.StartsWith("http") && !string.IsNullOrEmpty(pageDomain) &&
+                        href.IndexOf(pageDomain, System.StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    existingInternalLinks.Add(href);
+                    if (existingInternalLinks.Count >= 30) break;
+                }
+            }
+
+            string ilPrompt =
+                "Ты SEO-эксперт по перелинковке.\n\n" +
+                "ТЕКУЩАЯ СТРАНИЦА:\n" + pageContextShort + "\n\n" +
+                "СУЩЕСТВУЮЩИЕ ВНУТРЕННИЕ ССЫЛКИ:\n" +
+                (existingInternalLinks.Count > 0 ? string.Join("\n", existingInternalLinks.ToArray()) : "(нет)") + "\n\n" +
+                "КЛЮЧИ:\n" + finalKeysList + "\n\n" +
+                "Сайт НЕ сканируется. Предложи ссылки на основе контента страницы.\n\n" +
+                "Верни ТОЛЬКО JSON:\n" +
+                "{\n" +
+                "\"internal_links\":[{\"anchor\":\"...\",\"target_topic\":\"...\",\"target_url_example\":\"...\",\"where_to_place\":\"...\",\"reason\":\"...\"}],\n" +
+                "\"existing_links_to_improve\":[{\"current_url\":\"...\",\"better_anchor\":\"...\",\"reason\":\"...\"}],\n" +
+                "\"anchor_diversity_advice\":[\"...\"]\n" +
+                "}";
+
+            var ilMsgs = new object[]
+            {
+                new { role = "system", content = "Ты SEO-эксперт по перелинковке. Отвечай ТОЛЬКО JSON." },
+                new { role = "user", content = ilPrompt }
+            };
+
+            string ilJson = AskAi(ilMsgs, "json");
+            log("Внутренние ссылки: " + (!string.IsNullOrEmpty(ilJson) ? "да" : "нет"));
+
+            // ============================================================
+            //  7.4. Пошаговый план
+            // ============================================================
+            log("");
+            log("── ЭТАП 9: Пошаговый план ──");
+
+            var allProblems = new System.Collections.Generic.List<string>();
+            if (pgTitle.Length < 30 || pgTitle.Length > 60) allProblems.Add("Title вне 30-60 (" + pgTitle.Length + ")");
+            if (pgDesc.Length < 70 || pgDesc.Length > 160) allProblems.Add("Description вне 70-160 (" + pgDesc.Length + ")");
+            if (pgH1.Length == 0) allProblems.Add("Нет H1");
+            if (schemaCount == 0) allProblems.Add("Нет Schema.org");
+            if (!hasFaq) allProblems.Add("Нет FAQ");
+            if (wordCount < avgCompWords) allProblems.Add("Текста меньше (" + wordCount + " vs " + avgCompWords + ")");
+            if (h2List.Count < avgCompH2) allProblems.Add("H2 меньше (" + h2List.Count + " vs " + avgCompH2 + ")");
+            if (imgCount < avgCompImgs) allProblems.Add("Картинок меньше (" + imgCount + " vs " + avgCompImgs + ")");
+            if (canonical.Length == 0) allProblems.Add("Нет canonical");
+            if (viewport.Length == 0) allProblems.Add("Нет viewport");
+            if (!eatHasAuthor) allProblems.Add("Нет автора (E-A-T)");
+            if (!eatHasDate) allProblems.Add("Нет даты (E-A-T)");
+            if (!eatHasContacts) allProblems.Add("Нет контактов (E-A-T)");
+            if (eatExternalRefs == 0) allProblems.Add("Нет внешних ссылок (E-A-T)");
+
+            // НОВЫЕ проверки
+            if (h1Total > 1) allProblems.Add("Несколько H1 (" + h1Total + ")");
+            if (hasNoindex) allProblems.Add("Страница закрыта noindex!");
+            if (!hasOg) allProblems.Add("Нет Open Graph (og:title)");
+            if (imgCount > 0 && imgAltPercent < 80) allProblems.Add("У " + (100 - imgAltPercent) + "% картинок пустой alt");
+            if (pgTitle.Length > 0 && pgH1.Length > 0 && pgTitle.Trim().ToLower() == pgH1.Trim().ToLower()) allProblems.Add("Title и H1 идентичны");
+            if (nxGapList.Count > 0) allProblems.Add("В тексте нет " + nxGapList.Count + " слов, которые есть у большинства конкурентов");
+            {
+                int nxMissCnt = 0;
+                for (int nxMi = 0; nxMi < finalKeys.Count && nxMissCnt < 5; nxMi++)
+                {
+                    if (System.Convert.ToInt32(finalKeys[nxMi]["cov_title"]) == 0 && System.Convert.ToInt32(finalKeys[nxMi]["cov_h1"]) == 0)
+                    {
+                        allProblems.Add("Запрос '" + finalKeys[nxMi]["query"] + "' (" + finalKeys[nxMi]["freq"] + ") нет ни в Title, ни в H1");
+                        nxMissCnt++;
+                    }
+                }
+            }
+
+            // ---- SEO-оценка страницы 0..100 ----
+            int nxScore = 0;
+            if (pgTitle.Length >= 30 && pgTitle.Length <= 60) nxScore += 12; else if (pgTitle.Length > 0) nxScore += 5;
+            if (pgDesc.Length >= 70 && pgDesc.Length <= 160) nxScore += 8; else if (pgDesc.Length > 0) nxScore += 3;
+            if (pgH1.Length > 0 && h1Total == 1) nxScore += 8; else if (pgH1.Length > 0) nxScore += 4;
+            if (canonical.Length > 0) nxScore += 4;
+            if (viewport.Length > 0) nxScore += 4;
+            if (!hasNoindex) nxScore += 5;
+            if (hasOg) nxScore += 3;
+            if (schemaCount > 0) nxScore += 8;
+            if (hasFaq) nxScore += 4;
+            if (avgCompWords == 0 || wordCount >= avgCompWords) nxScore += 10; else nxScore += (wordCount * 10 / avgCompWords);
+            if (avgCompH2 == 0 || h2List.Count >= avgCompH2) nxScore += 5; else nxScore += (h2List.Count * 5 / avgCompH2);
+            if (imgCount > 0) nxScore += imgAltPercent * 4 / 100;
+            {
+                int nxCovN = finalKeys.Count < 10 ? finalKeys.Count : 10;
+                int nxCovHit = 0;
+                for (int nxCi = 0; nxCi < nxCovN; nxCi++)
+                {
+                    if (System.Convert.ToInt32(finalKeys[nxCi]["cov_title"]) > 0) nxCovHit++;
+                    if (System.Convert.ToInt32(finalKeys[nxCi]["cov_h1"]) > 0) nxCovHit++;
+                    if (System.Convert.ToInt32(finalKeys[nxCi]["cov_text"]) > 0) nxCovHit++;
+                }
+                if (nxCovN > 0) nxScore += nxCovHit * 15 / (nxCovN * 3);
+            }
+            if (eatHasAuthor) nxScore += 2;
+            if (eatHasDate) nxScore += 2;
+            if (eatHasContacts) nxScore += 2;
+            if (eatHasLegal) nxScore += 2;
+            if (eatHasAbout) nxScore += 1;
+            if (eatExternalRefs > 0) nxScore += 1;
+            if (nxScore > 100) nxScore = 100;
+            if (nxScore < 0) nxScore = 0;
+
+            string planPrompt =
+                "Ты SEO-эксперт. Составь ПОШАГОВЫЙ ПЛАН для:\n" + pageUrl + "\n\n" +
+                "ПРОБЛЕМЫ:\n" +
+                (allProblems.Count > 0 ? "- " + string.Join("\n- ", allProblems.ToArray()) : "(нет)") + "\n\n" +
+                "КЛЮЧИ:\n" + finalKeysList + "\n\n" +
+                "Верни ТОЛЬКО JSON:\n" +
+                "{\n" +
+                "\"steps\":[{\"order\":1,\"action\":\"...\",\"where\":\"...\",\"priority\":\"high|medium|low\",\"impact\":\"...\"}],\n" +
+                "\"quick_wins\":[\"...\"],\n" +
+                "\"long_term\":[\"...\"]\n" +
+                "}";
+
+            var planMsgs = new object[]
+            {
+                new { role = "system", content = "Ты SEO-эксперт. Отвечай ТОЛЬКО JSON." },
+                new { role = "user", content = planPrompt }
+            };
+
+            string planJson = AskAi(planMsgs, "json");
+            log("План: " + (!string.IsNullOrEmpty(planJson) ? "да" : "нет"));
+
+            // ============================================================
+            //  8. HTML ОТЧЁТА (для страницы)
+            // ============================================================
+            var reportEntry = new System.Text.StringBuilder();
+            reportEntry.Append("<div class='card' id='page" + processed + "'>");
+            reportEntry.Append("<h2>🔍 <a href='" + HtmlEnc(pageUrl) + "' target='_blank'>" + HtmlEnc(pageUrl) + "</a></h2>");
+
+            string nxScoreCls = nxScore >= 80 ? "ok" : (nxScore >= 55 ? "warn2" : "bad2");
+            reportEntry.Append("<div class='stats-grid'>");
+            reportEntry.Append("<div class='stat-card " + nxScoreCls + "'><div class='value'>" + nxScore + "</div><div class='label'>SEO-оценка страницы из 100</div></div>");
+            reportEntry.Append("<div class='stat-card'><div class='value'>" + finalKeys.Count + "</div><div class='label'>Запросов в работе</div></div>");
+            reportEntry.Append("<div class='stat-card'><div class='value'>" + (nxPosTop3 + nxPos10) + " / " + (nxPosTop3 + nxPos10 + nxPos30) + "</div><div class='label'>В топ-10 / в топ-30</div></div>");
+            reportEntry.Append("<div class='stat-card'><div class='value'>+" + (int)System.Math.Round(nxVisitsGain) + "</div><div class='label'>Потенциал визитов/мес (оценка)</div></div>");
+            reportEntry.Append("</div>");
+
+            if (nxQuick.Count > 0)
+            {
+                reportEntry.Append("<div class='adv-box extra-keys'><b>⚡ Быстрые победы — запросы на позициях 4–30</b>");
+                reportEntry.Append("<table><thead><tr><th>Запрос</th><th>Позиция</th><th>Частота</th><th>+визитов/мес</th><th>Что поправить</th></tr></thead><tbody>");
+                for (int qi = 0; qi < nxQuick.Count; qi++)
+                {
+                    var qk = nxQuick[qi];
+                    reportEntry.Append("<tr><td><b>" + HtmlEnc(qk["query"].ToString()) + "</b></td><td>" + qk["top_position"] + "</td><td>" + qk["freq"] + "</td><td><span class='good'>+" + qk["opp"] + "</span></td><td>" + HtmlEnc(qk["todo"].ToString()) + "</td></tr>");
+                }
+                reportEntry.Append("</tbody></table></div>");
+            }
+
+            reportEntry.Append("<h3>📊 Общая картина</h3>");
+            reportEntry.Append("<div class='charts-row'>");
+            reportEntry.Append("<div class='chart-box'><canvas id='chartRadar" + processed + "'></canvas></div>");
+            reportEntry.Append("<div class='chart-box'><canvas id='chartMatch" + processed + "'></canvas></div>");
+            reportEntry.Append("<div class='chart-box'><canvas id='chartTopKeys" + processed + "'></canvas></div>");
+            reportEntry.Append("</div>");
+            reportEntry.Append("<div class='charts-row'>");
+            reportEntry.Append("<div class='chart-box'><canvas id='chartPos" + processed + "'></canvas></div>");
+            reportEntry.Append("<div class='chart-box' style='grid-column:span 2;'><canvas id='chartOpp" + processed + "'></canvas></div>");
+            reportEntry.Append("</div>");
+
+            reportEntry.Append("<h3>📋 Метрики страницы</h3>");
+            reportEntry.Append("<table><thead><tr><th>Параметр</th><th>У нас</th><th>Оценка</th><th>Среднее конкурентов</th></tr></thead><tbody>");
+            reportEntry.Append("<tr><td>Title</td><td>" + HtmlEnc(pgTitle) + "</td><td>" +
+                (pgTitle.Length >= 30 && pgTitle.Length <= 60 ? "<span class='good'>✅ OK</span>" : "<span class='bad'>❌ " + pgTitle.Length + "</span>") + "</td><td>30-60</td></tr>");
+            reportEntry.Append("<tr><td>Description</td><td>" + HtmlEnc(pgDesc) + "</td><td>" +
+                (pgDesc.Length >= 70 && pgDesc.Length <= 160 ? "<span class='good'>✅ OK</span>" : "<span class='bad'>❌ " + pgDesc.Length + "</span>") + "</td><td>70-160</td></tr>");
+            reportEntry.Append("<tr><td>H1</td><td>" + HtmlEnc(pgH1) + "</td><td>" +
+                (pgH1.Length > 0 && h1Total == 1 ? "<span class='good'>✅ OK</span>" : (pgH1.Length > 0 ? "<span class='warn'>⚠️ H1 штук: " + h1Total + "</span>" : "<span class='bad'>❌ нет</span>")) + "</td><td>ровно 1</td></tr>");
+            reportEntry.Append("<tr><td>H2</td><td>" + h2List.Count + "</td><td>" +
+                (h2List.Count >= avgCompH2 ? "<span class='good'>✅ OK</span>" : "<span class='warn'>⚠️ мало</span>") + "</td><td>" + avgCompH2 + "</td></tr>");
+            reportEntry.Append("<tr><td>Слов</td><td>" + wordCount + "</td><td>" +
+                (wordCount >= avgCompWords ? "<span class='good'>✅ OK</span>" : "<span class='warn'>⚠️ мало</span>") + "</td><td>" + avgCompWords + "</td></tr>");
+            reportEntry.Append("<tr><td>Картинок (alt)</td><td>" + imgCount + " (" + imgWithAlt + ")</td><td>" +
+                (imgCount >= avgCompImgs ? "<span class='good'>✅ OK</span>" : "<span class='warn'>⚠️ мало</span>") + "</td><td>" + avgCompImgs + "</td></tr>");
+            reportEntry.Append("<tr><td>Canonical</td><td>" + HtmlEnc(canonical) + "</td><td>" +
+                (canonical.Length > 0 ? "<span class='good'>✅ OK</span>" : "<span class='bad'>❌ нет</span>") + "</td><td>-</td></tr>");
+            reportEntry.Append("<tr><td>Viewport</td><td>" + HtmlEnc(viewport) + "</td><td>" +
+                (viewport.Length > 0 ? "<span class='good'>✅ OK</span>" : "<span class='bad'>❌ нет</span>") + "</td><td>-</td></tr>");
+            reportEntry.Append("<tr><td>Robots (noindex)</td><td>" + HtmlEnc(robotsMeta) + "</td><td>" +
+                (!hasNoindex ? "<span class='good'>✅ OK</span>" : "<span class='bad'>❌ noindex!</span>") + "</td><td>-</td></tr>");
+            reportEntry.Append("<tr><td>Open Graph</td><td>" + (hasOg ? "есть" : "нет") + "</td><td>" +
+                (hasOg ? "<span class='good'>✅ OK</span>" : "<span class='warn'>⚠️ нет</span>") + "</td><td>-</td></tr>");
+            reportEntry.Append("<tr><td>Schema.org</td><td>" + (schemaCount > 0 ? "есть" : "нет") + "</td><td>" +
+                (schemaCount > 0 ? "<span class='good'>✅ OK</span>" : "<span class='bad'>❌ нет</span>") + "</td><td>" + compSchemaPercent + "% конкурентов</td></tr>");
+            reportEntry.Append("<tr><td>FAQ</td><td>" + (hasFaq ? "есть" : "нет") + "</td><td>" +
+                (hasFaq ? "<span class='good'>✅ OK</span>" : "<span class='bad'>❌ нет</span>") + "</td><td>" + compFaqPercent + "% конкурентов</td></tr>");
+            reportEntry.Append("</tbody></table>");
+            reportEntry.Append("<p style='color:#64748b;font-size:12px;'>Средние значения конкурентов считаются только по успешно загруженным страницам (учтено: " + nxSeenComp.Count + "). Слова считаются без script/style.</p>");
+
+            reportEntry.Append("<h3>🎯 Релевантные запросы с приоритетами</h3>");
+            reportEntry.Append("<input class='filter-input' placeholder='🔎 Фильтр по запросам...' oninput=\"filterTable('keysTable" + processed + "',this.value)\">");
+            reportEntry.Append("<table id='keysTable" + processed + "'><thead><tr><th>#</th><th>Запрос</th><th>Частота</th><th>Позиция</th><th>Динамика</th><th>Визиты сейчас</th><th>Потенциал</th><th>Приоритет</th><th>Reason</th><th></th></tr></thead><tbody>");
+            for (int ki = 0; ki < finalKeys.Count; ki++)
+            {
+                string rkQ = finalKeys[ki]["query"].ToString();
+                int rkF = System.Convert.ToInt32(finalKeys[ki]["freq"]);
+                string rkPr = finalKeys[ki]["priority"].ToString();
+                string rkRs = finalKeys[ki]["reason"].ToString();
+                int rkPos = System.Convert.ToInt32(finalKeys[ki]["top_position"]);
+                string rkChk = finalKeys[ki]["in_top30"].ToString();
+                string rkDelta = finalKeys[ki].ContainsKey("delta") ? finalKeys[ki]["delta"].ToString() : "";
+                int rkNow = finalKeys[ki].ContainsKey("visits_now") ? System.Convert.ToInt32(finalKeys[ki]["visits_now"]) : 0;
+                int rkOpp = finalKeys[ki].ContainsKey("opp") ? System.Convert.ToInt32(finalKeys[ki]["opp"]) : 0;
+                string rkOurUrl = finalKeys[ki].ContainsKey("our_url") ? finalKeys[ki]["our_url"].ToString() : "";
+
+                string rkPosHtml;
+                if (rkChk == "not_checked") rkPosHtml = "<span class='warn'>не проверено</span>";
+                else if (rkPos <= 0) rkPosHtml = "<span class='bad'>вне топ-30</span>";
+                else rkPosHtml = "<span class='" + (rkPos <= 3 ? "good" : (rkPos <= 10 ? "warn" : "bad")) + "'>" + rkPos + "</span>";
+
+                if (rkPos > 0 && rkOurUrl.Length > 0 && NxNormUrl(rkOurUrl) != NxNormUrl(pageUrl))
+                    rkPosHtml += " <span class='warn' title='" + HtmlEnc(rkOurUrl) + "'>⚠️ другая страница</span>";
+
+                string rkDeltaCls = rkDelta.StartsWith("▲") || rkDelta.StartsWith("🆕") ? "delta-up" : (rkDelta.StartsWith("▼") || rkDelta.StartsWith("⬇") ? "delta-down" : "");
+                string rkPrCls = rkPr == "high" ? "good" : (rkPr == "medium" ? "warn" : "bad");
+                string rkFreqCls = rkF >= 1000 ? "good" : rkF >= 100 ? "warn" : "bad";
+
+                reportEntry.Append("<tr><td>" + (ki + 1) + "</td><td><b>" + HtmlEnc(rkQ) + "</b></td><td><span class='" + rkFreqCls + "'>" + rkF + "</span></td><td>" + rkPosHtml + "</td><td><span class='" + rkDeltaCls + "'>" + HtmlEnc(rkDelta) + "</span></td><td>" + rkNow + "</td><td>" + (rkOpp > 0 ? "<span class='good'>+" + rkOpp + "</span>" : "—") + "</td><td><span class='" + rkPrCls + "'>" + HtmlEnc(rkPr) + "</span></td><td><small>" + HtmlEnc(rkRs) + "</small></td><td><button class='copy-btn' onclick='copyText(" + JsonSafe(rkQ) + ")'>📋</button></td></tr>");
+            }
+            reportEntry.Append("</tbody></table>");
+            reportEntry.Append("<p style='color:#64748b;font-size:12px;'>Визиты — оценка: частота Wordstat × средний CTR позиции. Потенциал — выход на уровень топ-3 (≈15% CTR).</p>");
+
+            // ---- Матрица покрытия ----
+            reportEntry.Append("<h3>🧩 Матрица покрытия запросов</h3>");
+            reportEntry.Append("<p style='color:#64748b;font-size:13px;'>✅ точная фраза · 🟡 все слова есть, но не фразой · ❌ нет</p>");
+            reportEntry.Append("<table><thead><tr><th>Запрос</th><th>Частота</th><th>Title</th><th>H1</th><th>Description</th><th>H2</th><th>В тексте</th><th>Что сделать</th></tr></thead><tbody>");
+            for (int mi = 0; mi < finalKeys.Count; mi++)
+            {
+                var mk = finalKeys[mi];
+                int mTxtCnt = System.Convert.ToInt32(mk["cov_text_cnt"]);
+                int mTxtCov = System.Convert.ToInt32(mk["cov_text"]);
+                string mTextCell = mTxtCnt > 0 ? "<td class='cell-ok'>✅ " + mTxtCnt + "×</td>" : NxCell(mTxtCov);
+                reportEntry.Append("<tr><td><b>" + HtmlEnc(mk["query"].ToString()) + "</b></td><td>" + mk["freq"] + "</td>" +
+                    NxCell(System.Convert.ToInt32(mk["cov_title"])) + NxCell(System.Convert.ToInt32(mk["cov_h1"])) +
+                    NxCell(System.Convert.ToInt32(mk["cov_desc"])) + NxCell(System.Convert.ToInt32(mk["cov_h2"])) +
+                    mTextCell + "<td><small>" + HtmlEnc(mk["todo"].ToString()) + "</small></td></tr>");
+            }
+            reportEntry.Append("</tbody></table>");
+
+            // ---- Слова-пробелы ----
+            if (nxGapList.Count > 0)
+            {
+                reportEntry.Append("<div class='adv-box check-box'><b>🧠 Слова из Title/H1/H2 конкурентов, которых нет на вашей странице</b> (число = у скольких конкурентов есть):<div style='margin-top:8px;'>");
+                for (int gi2 = 0; gi2 < nxGapList.Count && gi2 < 30; gi2++)
+                    reportEntry.Append("<span class='tag'>" + HtmlEnc(nxGapList[gi2].Key) + " ×" + nxGapList[gi2].Value + "</span> ");
+                reportEntry.Append("</div></div>");
+            }
+
+            reportEntry.Append("<h3>⚔️ Анализ конкурентов по ВСЕМ запросам</h3>");
+
+            for (int ci = 0; ci < allCompetitorData.Count; ci++)
+            {
+                var entry = allCompetitorData[ci];
+                string query = entry["query"].ToString();
+                int qFreq = System.Convert.ToInt32(entry["freq"]);
+                string qPriority = entry["priority"].ToString();
+                var comps = entry["competitors"] as System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>;
+
+                reportEntry.Append("<details class='q-details'" + (ci == 0 ? " open" : "") + "><summary>🔎 <span class='query-badge'>" + HtmlEnc(query) + "</span> частота " + qFreq + " · приоритет " + HtmlEnc(qPriority) + " · конкурентов " + (comps != null ? comps.Count : 0) + "</summary>");
+
+                if (comps != null && comps.Count > 0)
+                {
+                    for (int k = 0; k < comps.Count; k++)
+                    {
+                        var c = comps[k];
+                        bool nxOk = !c.ContainsKey("fetchOk") || System.Convert.ToBoolean(c["fetchOk"]);
+                        int pos = System.Convert.ToInt32(c["pos"]);
+
+                        reportEntry.Append("<div class='competitor-block'>");
+                        reportEntry.Append("<div class='competitor-header'><b>#" + pos + "</b> <a href='" + HtmlEnc(c["url"].ToString()) + "' target='_blank'>" + HtmlEnc(c["url"].ToString()) + "</a></div>");
+                        reportEntry.Append("<div class='competitor-meta'>");
+                        reportEntry.Append("<div><b>Title:</b> " + HtmlEnc(c["metaTitle"].ToString()) + " <small>(" + c["metaTitle"].ToString().Length + ")</small></div>");
+                        reportEntry.Append("<div><b>Description:</b> " + HtmlEnc(c["metaDesc"].ToString()) + "</div>");
+                        reportEntry.Append("<div><b>H1:</b> " + HtmlEnc(c["h1"].ToString()) + "</div>");
+                        reportEntry.Append("<div><b>Слов:</b> " + c["words"] + " | <b>Картинок:</b> " + c["imgs"] + " | <b>Schema:</b> " + (System.Convert.ToBoolean(c["hasSchema"]) ? "✅" : "❌") + " | <b>FAQ:</b> " + (System.Convert.ToBoolean(c["hasFaq"]) ? "✅" : "❌") + "</div>");
+                        reportEntry.Append("</div>");
+
+                        if (!nxOk) reportEntry.Append("<div class='adv-box check-box'>⚠️ Страница не загрузилась или рендерится через JS — в средние значения не включена.</div>");
+
+                        var chk = c["checklist"] as System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, string>>;
+                        if (nxOk && chk != null && chk.Count > 0)
+                        {
+                            reportEntry.Append("<table class='compare-table'><thead><tr><th>Параметр</th><th>У нас</th><th>У конкурента</th><th>Что делать</th></tr></thead><tbody>");
+                            for (int cc = 0; cc < chk.Count; cc++)
+                            {
+                                var row = chk[cc];
+                                reportEntry.Append("<tr><td>" + HtmlEnc(row["param"]) + "</td><td>" + HtmlEnc(row["ours"]) + "</td><td>" + HtmlEnc(row["theirs"]) + "</td><td>" + HtmlEnc(row["verdict"]) + "</td></tr>");
+                            }
+                            reportEntry.Append("</tbody></table>");
+                        }
+                        reportEntry.Append("</div>");
+                    }
+                }
+
+                var theirAdv = entry["theirAdvantages"] as System.Collections.Generic.List<string>;
+                var chkAI = entry["aiChecklist"] as System.Collections.Generic.List<string>;
+
+                if (theirAdv != null && theirAdv.Count > 0)
+                {
+                    reportEntry.Append("<div class='adv-box bad-box'><b>❌ Преимущества конкурентов:</b><ul>");
+                    foreach (var a in theirAdv) reportEntry.Append("<li>" + HtmlEnc(a) + "</li>");
+                    reportEntry.Append("</ul></div>");
+                }
+                if (chkAI != null && chkAI.Count > 0)
+                {
+                    reportEntry.Append("<div class='adv-box check-box'><b>📋 Что делать:</b><ul>");
+                    foreach (var a in chkAI) reportEntry.Append("<li>" + HtmlEnc(a) + "</li>");
+                    reportEntry.Append("</ul></div>");
+                }
+
+                var ekwf = entry["extraKeysWithFreq"] as System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>;
+                if (ekwf != null && ekwf.Count > 0)
+                {
+                    reportEntry.Append("<div class='adv-box extra-keys'><b>🔑 Доп. ключи конкурентов:</b>");
+                    reportEntry.Append("<table><thead><tr><th>Запрос</th><th>Частота</th><th></th></tr></thead><tbody>");
+                    foreach (var ek in ekwf)
+                    {
+                        int ekf = System.Convert.ToInt32(ek["freq"]);
+                        string cls = ekf >= 100 ? "good" : (ekf > 0 ? "warn" : "bad");
+                        reportEntry.Append("<tr><td>" + HtmlEnc(ek["key"].ToString()) + "</td><td><span class='" + cls + "'>" + ekf + "</span></td><td><button class='copy-btn' onclick='copyText(" + JsonSafe(ek["key"].ToString()) + ")'>📋</button></td></tr>");
+                    }
+                    reportEntry.Append("</tbody></table></div>");
+                }
+
+                reportEntry.Append("</details>");
+            }
+
+            // ============ ГОТОВЫЕ МАТЕРИАЛЫ ============
+            reportEntry.Append("<h3>🛠️ Готовые материалы для внедрения</h3>");
+
+            if (!string.IsNullOrEmpty(rmJson))
+            {
+                try
+                {
+                    var rm = Newtonsoft.Json.Linq.JObject.Parse(rmJson);
+
+                    reportEntry.Append("<h4>📌 Title (варианты)</h4><ul class='ready-list'>");
+                    var tOpts = rm["title_options"] as Newtonsoft.Json.Linq.JArray;
+                    if (tOpts != null)
+                        foreach (var t in tOpts)
+                        {
+                            string tv = t.ToString();
+                            reportEntry.Append("<li><code>&lt;title&gt;" + HtmlEnc(tv) + "&lt;/title&gt;</code> <button class='copy-btn' onclick='copyText(" + JsonSafe(tv) + ")'>📋 Копировать</button></li>");
+                        }
+                    reportEntry.Append("</ul>");
+
+                    reportEntry.Append("<h4>📌 Description (варианты)</h4><ul class='ready-list'>");
+                    var dOpts = rm["description_options"] as Newtonsoft.Json.Linq.JArray;
+                    if (dOpts != null)
+                        foreach (var d in dOpts)
+                        {
+                            string dv = d.ToString();
+                            reportEntry.Append("<li><code>&lt;meta name=\"description\" content=\"" + HtmlEnc(dv) + "\"&gt;</code> <button class='copy-btn' onclick='copyText(" + JsonSafe(dv) + ")'>📋</button></li>");
+                        }
+                    reportEntry.Append("</ul>");
+
+                    reportEntry.Append("<h4>📌 H1 (варианты)</h4><ul class='ready-list'>");
+                    var h1Opts = rm["h1_options"] as Newtonsoft.Json.Linq.JArray;
+                    if (h1Opts != null)
+                        foreach (var h in h1Opts)
+                        {
+                            string hv = h.ToString();
+                            reportEntry.Append("<li><code>&lt;h1&gt;" + HtmlEnc(hv) + "&lt;/h1&gt;</code> <button class='copy-btn' onclick='copyText(" + JsonSafe(hv) + ")'>📋</button></li>");
+                        }
+                    reportEntry.Append("</ul>");
+
+                    reportEntry.Append("<h4>📌 H2 для добавления</h4><ul class='ready-list'>");
+                    var h2ToAdd = rm["h2_to_add"] as Newtonsoft.Json.Linq.JArray;
+                    if (h2ToAdd != null)
+                        foreach (var h in h2ToAdd)
+                        {
+                            string hv = h.ToString();
+                            reportEntry.Append("<li><code>&lt;h2&gt;" + HtmlEnc(hv) + "&lt;/h2&gt;</code> <button class='copy-btn' onclick='copyText(" + JsonSafe(hv) + ")'>📋</button></li>");
+                        }
+                    reportEntry.Append("</ul>");
+
+                    reportEntry.Append("<h4>📌 Абзацы под каждый ключ</h4>");
+                    var paras = rm["paragraphs_to_add"] as Newtonsoft.Json.Linq.JArray;
+                    if (paras != null)
+                    {
+                        foreach (var p in paras)
+                        {
+                            string pk = p["keys"] != null ? p["keys"].ToString() : "";
+                            string ph = p["heading"] != null ? p["heading"].ToString() : "";
+                            string phtml = p["html"] != null ? p["html"].ToString() : "";
+                            reportEntry.Append("<div class='paragraph-block'>");
+                            reportEntry.Append("<b>Ключи:</b> <code>" + HtmlEnc(pk) + "</code><br>");
+                            reportEntry.Append("<b>" + HtmlEnc(ph) + "</b>");
+                            reportEntry.Append("<pre>" + HtmlEnc(phtml) + "</pre>");
+                            reportEntry.Append("<button class='copy-btn' onclick='copyText(" + JsonSafe(phtml) + ")'>📋 Копировать HTML</button>");
+                            reportEntry.Append("</div>");
+                        }
+                    }
+
+                    reportEntry.Append("<h4>📌 FAQ</h4><div class='faq-block'>");
+                    var faqArr = rm["faq"] as Newtonsoft.Json.Linq.JArray;
+                    if (faqArr != null)
+                        foreach (var f in faqArr)
+                        {
+                            string q = f["question"] != null ? f["question"].ToString() : "";
+                            string a = f["answer"] != null ? f["answer"].ToString() : "";
+                            reportEntry.Append("<details><summary>" + HtmlEnc(q) + "</summary><p>" + HtmlEnc(a) + "</p></details>");
+                        }
+                    reportEntry.Append("</div>");
+
+                    reportEntry.Append("<h4>📌 LSI-слова</h4><p>");
+                    var lsi = rm["lsi_words"] as Newtonsoft.Json.Linq.JArray;
+                    if (lsi != null)
+                        foreach (var l in lsi)
+                            reportEntry.Append("<span class='tag'>" + HtmlEnc(l.ToString()) + "</span> ");
+                    reportEntry.Append("</p>");
+
+                    reportEntry.Append("<h4>📌 Schema.org JSON-LD</h4>");
+                    string schemaRaw = rm["schema_org_jsonld"] != null ? rm["schema_org_jsonld"].ToString() : "";
+                    if (!string.IsNullOrEmpty(schemaRaw))
+                    {
+                        string fullSchema = "<script type=\"application/ld+json\">\n" + schemaRaw + "\n</script>";
+                        reportEntry.Append("<pre class='code-block'>" + HtmlEnc(fullSchema) + "</pre>");
+                        reportEntry.Append("<button class='copy-btn' onclick='copyText(" + JsonSafe(fullSchema) + ")'>📋 Копировать Schema.org</button>");
+                    }
+                }
+                catch (System.Exception exRm)
+                {
+                    log("Ошибка парсинга материалов: " + exRm.Message);
+                    reportEntry.Append("<p class='bad'>Ошибка разбора JSON готовых материалов</p>");
+                    reportEntry.Append("<pre>" + HtmlEnc(rmJson) + "</pre>");
+                }
+            }
+
+            // ============ E-A-T ============
+            reportEntry.Append("<h3>👤 E-A-T</h3>");
+            reportEntry.Append("<div class='signals-box'>");
+            reportEntry.Append("<b>Сигналы:</b> ");
+            reportEntry.Append("<span class='" + (eatHasAuthor ? "good" : "bad") + "'>Автор " + (eatHasAuthor ? "✅" : "❌") + "</span> | ");
+            reportEntry.Append("<span class='" + (eatHasDate ? "good" : "bad") + "'>Дата " + (eatHasDate ? "✅" : "❌") + "</span> | ");
+            reportEntry.Append("<span class='" + (eatHasContacts ? "good" : "bad") + "'>Контакты " + (eatHasContacts ? "✅" : "❌") + "</span> | ");
+            reportEntry.Append("<span class='" + (eatHasLegal ? "good" : "bad") + "'>Юр.инфо " + (eatHasLegal ? "✅" : "❌") + "</span> | ");
+            reportEntry.Append("<span class='" + (eatHasAbout ? "good" : "bad") + "'>О нас " + (eatHasAbout ? "✅" : "❌") + "</span> | ");
+            reportEntry.Append("<span class='" + (eatExternalRefs > 0 ? "good" : "bad") + "'>Внешних ссылок: " + eatExternalRefs + "</span>");
+            reportEntry.Append("</div>");
+
+            if (!string.IsNullOrEmpty(eatJson))
+            {
+                try
+                {
+                    var eat = Newtonsoft.Json.Linq.JObject.Parse(eatJson);
+
+                    int eatScore = 0;
+                    if (eat["score"] != null) int.TryParse(eat["score"].ToString(), out eatScore);
+                    reportEntry.Append("<div class='score-box'><b>E-A-T Score:</b> <span class='" +
+                        (eatScore >= 70 ? "good" : (eatScore >= 40 ? "warn" : "bad")) + "'>" + eatScore + "/100</span></div>");
+
+                    var eatProblems = eat["problems"] as Newtonsoft.Json.Linq.JArray;
+                    if (eatProblems != null && eatProblems.Count > 0)
+                    {
+                        reportEntry.Append("<div class='adv-box bad-box'><b>❌ Проблемы E-A-T:</b><ul>");
+                        foreach (var p in eatProblems) reportEntry.Append("<li>" + HtmlEnc(p.ToString()) + "</li>");
+                        reportEntry.Append("</ul></div>");
+                    }
+
+                    var eatRecs = eat["recommendations"] as Newtonsoft.Json.Linq.JArray;
+                    if (eatRecs != null && eatRecs.Count > 0)
+                    {
+                        reportEntry.Append("<table><thead><tr><th>Проблема</th><th>Решение</th><th>Пример</th></tr></thead><tbody>");
+                        foreach (var r in eatRecs)
+                        {
+                            string p = r["problem"] != null ? r["problem"].ToString() : "";
+                            string s = r["solution"] != null ? r["solution"].ToString() : "";
+                            string ex = r["example"] != null ? r["example"].ToString() : "";
+                            reportEntry.Append("<tr><td>" + HtmlEnc(p) + "</td><td>" + HtmlEnc(s) + "</td><td><pre>" + HtmlEnc(ex) + "</pre><button class='copy-btn' onclick='copyText(" + JsonSafe(ex) + ")'>📋</button></td></tr>");
+                        }
+                        reportEntry.Append("</tbody></table>");
+                    }
+
+                    string authorBlock = eat["author_block_example"] != null ? eat["author_block_example"].ToString() : "";
+                    if (!string.IsNullOrEmpty(authorBlock))
+                    {
+                        reportEntry.Append("<h4>Пример блока об авторе</h4>");
+                        reportEntry.Append("<pre class='code-block'>" + HtmlEnc(authorBlock) + "</pre>");
+                        reportEntry.Append("<button class='copy-btn' onclick='copyText(" + JsonSafe(authorBlock) + ")'>📋 Копировать</button>");
+                    }
+
+                    var eatSignals = eat["trust_signals_to_add"] as Newtonsoft.Json.Linq.JArray;
+                    if (eatSignals != null && eatSignals.Count > 0)
+                    {
+                        reportEntry.Append("<div class='adv-box check-box'><b>✅ Сигналы доверия:</b><ul>");
+                        foreach (var s in eatSignals) reportEntry.Append("<li>" + HtmlEnc(s.ToString()) + "</li>");
+                        reportEntry.Append("</ul></div>");
+                    }
+                }
+                catch (System.Exception exEat)
+                {
+                    log("Ошибка парсинга E-A-T: " + exEat.Message);
+                    reportEntry.Append("<p class='bad'>Ошибка разбора E-A-T JSON</p>");
+                    reportEntry.Append("<pre>" + HtmlEnc(eatJson) + "</pre>");
+                }
+            }
+            else
+            {
+                reportEntry.Append("<p class='bad'>E-A-T раздел не сформирован ИИ</p>");
+            }
+
+            // ============ GEO ============
+            reportEntry.Append("<h3>🤖 GEO / AI-поиск</h3>");
+
+            if (geoProbes.Count > 0)
+            {
+                reportEntry.Append("<h4>Проверка в Yandex Нейро</h4>");
+                reportEntry.Append("<table><thead><tr><th>Запрос</th><th>AI-ответ</th><th>Наш домен в AI</th></tr></thead><tbody>");
+                foreach (var gp in geoProbes)
+                {
+                    string q = gp["query"].ToString();
+                    string has = gp["has_ai_answer"].ToString();
+                    string ours = gp["our_domain_in_ai"].ToString();
+                    reportEntry.Append("<tr><td>" + HtmlEnc(q) + "</td><td>" +
+                        (has == "yes" ? "<span class='good'>✅ да</span>" : "<span class='warn'>— нет</span>") + "</td><td>" +
+                        (ours == "yes" ? "<span class='good'>✅ да</span>" : "<span class='bad'>❌ нет</span>") + "</td></tr>");
+                }
+                reportEntry.Append("</tbody></table>");
+            }
+
+            if (!string.IsNullOrEmpty(geoJson))
+            {
+                try
+                {
+                    var geo = Newtonsoft.Json.Linq.JObject.Parse(geoJson);
+
+                    int geoScore = 0;
+                    if (geo["score"] != null) int.TryParse(geo["score"].ToString(), out geoScore);
+                    reportEntry.Append("<div class='score-box'><b>GEO Score:</b> <span class='" +
+                        (geoScore >= 70 ? "good" : (geoScore >= 40 ? "warn" : "bad")) + "'>" + geoScore + "/100</span></div>");
+
+                    var geoProblems = geo["problems"] as Newtonsoft.Json.Linq.JArray;
+                    if (geoProblems != null && geoProblems.Count > 0)
+                    {
+                        reportEntry.Append("<div class='adv-box bad-box'><b>❌ Проблемы GEO:</b><ul>");
+                        foreach (var p in geoProblems) reportEntry.Append("<li>" + HtmlEnc(p.ToString()) + "</li>");
+                        reportEntry.Append("</ul></div>");
+                    }
+
+                    var geoRecs = geo["recommendations"] as Newtonsoft.Json.Linq.JArray;
+                    if (geoRecs != null && geoRecs.Count > 0)
+                    {
+                        reportEntry.Append("<table><thead><tr><th>Проблема</th><th>Решение</th><th>Пример</th></tr></thead><tbody>");
+                        foreach (var r in geoRecs)
+                        {
+                            string p = r["problem"] != null ? r["problem"].ToString() : "";
+                            string s = r["solution"] != null ? r["solution"].ToString() : "";
+                            string ex = r["example"] != null ? r["example"].ToString() : "";
+                            reportEntry.Append("<tr><td>" + HtmlEnc(p) + "</td><td>" + HtmlEnc(s) + "</td><td><pre>" + HtmlEnc(ex) + "</pre><button class='copy-btn' onclick='copyText(" + JsonSafe(ex) + ")'>📋</button></td></tr>");
+                        }
+                        reportEntry.Append("</tbody></table>");
+                    }
+
+                    var citable = geo["citable_facts"] as Newtonsoft.Json.Linq.JArray;
+                    if (citable != null && citable.Count > 0)
+                    {
+                        reportEntry.Append("<div class='adv-box extra-keys'><b>📌 Факты для цитирования AI:</b><ul>");
+                        foreach (var c in citable) reportEntry.Append("<li>" + HtmlEnc(c.ToString()) + "</li>");
+                        reportEntry.Append("</ul></div>");
+                    }
+
+                    var qaPairs = geo["qa_pairs_for_ai"] as Newtonsoft.Json.Linq.JArray;
+                    if (qaPairs != null && qaPairs.Count > 0)
+                    {
+                        reportEntry.Append("<h4>Q&A для AI</h4><div class='faq-block'>");
+                        foreach (var qa in qaPairs)
+                        {
+                            string q = qa["question"] != null ? qa["question"].ToString() : "";
+                            string a = qa["answer"] != null ? qa["answer"].ToString() : "";
+                            reportEntry.Append("<details><summary>" + HtmlEnc(q) + "</summary><p>" + HtmlEnc(a) + "</p></details>");
+                        }
+                        reportEntry.Append("</div>");
+                    }
+
+                    var structAdvice = geo["structure_advice"] as Newtonsoft.Json.Linq.JArray;
+                    if (structAdvice != null && structAdvice.Count > 0)
+                    {
+                        reportEntry.Append("<div class='adv-box check-box'><b>🏗️ Структура для AI:</b><ul>");
+                        foreach (var s in structAdvice) reportEntry.Append("<li>" + HtmlEnc(s.ToString()) + "</li>");
+                        reportEntry.Append("</ul></div>");
+                    }
+                }
+                catch (System.Exception exGeo)
+                {
+                    log("Ошибка парсинга GEO: " + exGeo.Message);
+                    reportEntry.Append("<p class='bad'>Ошибка разбора GEO JSON</p>");
+                    reportEntry.Append("<pre>" + HtmlEnc(geoJson) + "</pre>");
+                }
+            }
+            else
+            {
+                reportEntry.Append("<p class='bad'>GEO раздел не сформирован ИИ</p>");
+            }
+
+            // ============ Внутренние ссылки ============
+            reportEntry.Append("<h3>🔗 Внутренние ссылки</h3>");
+
+            if (!string.IsNullOrEmpty(ilJson))
+            {
+                try
+                {
+                    var il = Newtonsoft.Json.Linq.JObject.Parse(ilJson);
+
+                    var ilArr = il["internal_links"] as Newtonsoft.Json.Linq.JArray;
+                    if (ilArr != null && ilArr.Count > 0)
+                    {
+                        reportEntry.Append("<table><thead><tr><th>Анкор</th><th>Тема целевой</th><th>Пример URL</th><th>Где</th><th>Зачем</th></tr></thead><tbody>");
+                        foreach (var i in ilArr)
+                        {
+                            string a = i["anchor"] != null ? i["anchor"].ToString() : "";
+                            string tt = i["target_topic"] != null ? i["target_topic"].ToString() : "";
+                            string tu = i["target_url_example"] != null ? i["target_url_example"].ToString() : "";
+                            string wp = i["where_to_place"] != null ? i["where_to_place"].ToString() : "";
+                            string rs = i["reason"] != null ? i["reason"].ToString() : "";
+                            reportEntry.Append("<tr><td><b>" + HtmlEnc(a) + "</b></td><td>" + HtmlEnc(tt) + "</td><td><code>" + HtmlEnc(tu) + "</code></td><td>" + HtmlEnc(wp) + "</td><td>" + HtmlEnc(rs) + "</td></tr>");
+                        }
+                        reportEntry.Append("</tbody></table>");
+                    }
+
+                    var existImp = il["existing_links_to_improve"] as Newtonsoft.Json.Linq.JArray;
+                    if (existImp != null && existImp.Count > 0)
+                    {
+                        reportEntry.Append("<h4>Улучшить существующие</h4>");
+                        reportEntry.Append("<table><thead><tr><th>URL</th><th>Лучший анкор</th><th>Зачем</th></tr></thead><tbody>");
+                        foreach (var e in existImp)
+                        {
+                            string cu = e["current_url"] != null ? e["current_url"].ToString() : "";
+                            string ba = e["better_anchor"] != null ? e["better_anchor"].ToString() : "";
+                            string rs = e["reason"] != null ? e["reason"].ToString() : "";
+                            reportEntry.Append("<tr><td><code>" + HtmlEnc(cu) + "</code></td><td><b>" + HtmlEnc(ba) + "</b></td><td>" + HtmlEnc(rs) + "</td></tr>");
+                        }
+                        reportEntry.Append("</tbody></table>");
+                    }
+
+                    var anchorAdvice = il["anchor_diversity_advice"] as Newtonsoft.Json.Linq.JArray;
+                    if (anchorAdvice != null && anchorAdvice.Count > 0)
+                    {
+                        reportEntry.Append("<div class='adv-box check-box'><b>💡 Совет по анкорам:</b><ul>");
+                        foreach (var a in anchorAdvice) reportEntry.Append("<li>" + HtmlEnc(a.ToString()) + "</li>");
+                        reportEntry.Append("</ul></div>");
+                    }
+                }
+                catch (System.Exception exIl)
+                {
+                    log("Ошибка парсинга внутренних ссылок: " + exIl.Message);
+                    reportEntry.Append("<p class='bad'>Ошибка разбора JSON внутренних ссылок</p>");
+                    reportEntry.Append("<pre>" + HtmlEnc(ilJson) + "</pre>");
+                }
+            }
+            else
+            {
+                reportEntry.Append("<p class='bad'>Раздел внутренних ссылок не сформирован ИИ</p>");
+            }
+
+            // ============ Пошаговый план ============
+            reportEntry.Append("<h3>📋 Пошаговый план внедрения</h3>");
+
+            if (!string.IsNullOrEmpty(planJson))
+            {
+                try
+                {
+                    var pl = Newtonsoft.Json.Linq.JObject.Parse(planJson);
+
+                    var steps = pl["steps"] as Newtonsoft.Json.Linq.JArray;
+                    if (steps != null && steps.Count > 0)
+                    {
+                        reportEntry.Append("<table><thead><tr><th>#</th><th>Действие</th><th>Где</th><th>Приоритет</th><th>Влияние</th></tr></thead><tbody>");
+                        foreach (var s in steps)
+                        {
+                            int order = 0;
+                            if (s["order"] != null) int.TryParse(s["order"].ToString(), out order);
+                            string action = s["action"] != null ? s["action"].ToString() : "";
+                            string where = s["where"] != null ? s["where"].ToString() : "";
+                            string prio = s["priority"] != null ? s["priority"].ToString() : "";
+                            string impact = s["impact"] != null ? s["impact"].ToString() : "";
+                            string pCls = prio == "high" ? "good" : (prio == "medium" ? "warn" : "bad");
+                            reportEntry.Append("<tr><td>" + order + "</td><td><b>" + HtmlEnc(action) + "</b></td><td>" + HtmlEnc(where) + "</td><td><span class='" + pCls + "'>" + HtmlEnc(prio) + "</span></td><td>" + HtmlEnc(impact) + "</td></tr>");
+                        }
+                        reportEntry.Append("</tbody></table>");
+                    }
+
+                    var quickWins = pl["quick_wins"] as Newtonsoft.Json.Linq.JArray;
+                    if (quickWins != null && quickWins.Count > 0)
+                    {
+                        reportEntry.Append("<div class='adv-box check-box'><b>⚡ Быстрые победы:</b><ul>");
+                        foreach (var q in quickWins) reportEntry.Append("<li>" + HtmlEnc(q.ToString()) + "</li>");
+                        reportEntry.Append("</ul></div>");
+                    }
+
+                    var longTerm = pl["long_term"] as Newtonsoft.Json.Linq.JArray;
+                    if (longTerm != null && longTerm.Count > 0)
+                    {
+                        reportEntry.Append("<div class='adv-box extra-keys'><b>🎯 Долгосрочные задачи:</b><ul>");
+                        foreach (var l in longTerm) reportEntry.Append("<li>" + HtmlEnc(l.ToString()) + "</li>");
+                        reportEntry.Append("</ul></div>");
+                    }
+                }
+                catch (System.Exception exPl)
+                {
+                    log("Ошибка парсинга плана: " + exPl.Message);
+                    reportEntry.Append("<p class='bad'>Ошибка разбора JSON плана</p>");
+                    reportEntry.Append("<pre>" + HtmlEnc(planJson) + "</pre>");
+                }
+            }
+            else
+            {
+                reportEntry.Append("<p class='bad'>Раздел пошагового плана не сформирован ИИ</p>");
+            }
+
+            reportEntry.Append("</div>");
+            reportRows.Append(reportEntry.ToString());
+
+            // ============================================================
+            //  Данные для диаграмм
+            // ============================================================
+            int vchCount = 0, schCount = 0, nchCount = 0;
+            for (int i = 0; i < finalKeys.Count; i++)
+            {
+                int f = System.Convert.ToInt32(finalKeys[i]["freq"]);
+                if (f >= 1000) vchCount++;
+                else if (f >= 100) schCount++;
+                else nchCount++;
+            }
+
+            var pageChartData = new System.Collections.Generic.Dictionary<string, object>();
+            pageChartData["url"] = pageUrl;
+            pageChartData["chartId"] = processed;
+            pageChartData["words"] = wordCount;
+            pageChartData["keysCount"] = finalKeys.Count;
+            pageChartData["vch"] = vchCount;
+            pageChartData["sch"] = schCount;
+            pageChartData["nch"] = nchCount;
+            pageChartData["ourWords"] = wordCount;
+            pageChartData["avgWords"] = avgCompWords;
+            pageChartData["ourH2"] = h2List.Count;
+            pageChartData["avgH2"] = avgCompH2;
+            pageChartData["ourImgs"] = imgCount;
+            pageChartData["avgImgs"] = avgCompImgs;
+            pageChartData["schemaCount"] = schemaCount;
+            pageChartData["hasFaq"] = hasFaq;
+            pageChartData["titleLen"] = pgTitle.Length;
+            pageChartData["descLen"] = pgDesc.Length;
+            pageChartData["h1Len"] = pgH1.Length;
+
+            var topKeysLabelsList = new System.Collections.Generic.List<string>();
+            var topKeysFreqsList = new System.Collections.Generic.List<int>();
+            for (int i = 0; i < finalKeys.Count && i < 10; i++)
+            {
+                string qlbl = finalKeys[i]["query"].ToString();
+                if (qlbl.Length > 30) qlbl = qlbl.Substring(0, 30) + "...";
+                topKeysLabelsList.Add(qlbl);
+                topKeysFreqsList.Add(System.Convert.ToInt32(finalKeys[i]["freq"]));
+            }
+            pageChartData["topKeysLabels"] = Newtonsoft.Json.JsonConvert.SerializeObject(topKeysLabelsList);
+            pageChartData["topKeysFreqs"] = Newtonsoft.Json.JsonConvert.SerializeObject(topKeysFreqsList);
+
+            // НОВОЕ: данные для новых графиков и сводки
+            pageChartData["score"] = nxScore;
+            pageChartData["compsChecked"] = nxSeenComp.Count;
+            pageChartData["posDist"] = Newtonsoft.Json.JsonConvert.SerializeObject(new int[] { nxPosTop3, nxPos10, nxPos30, nxPosOut, nxPosUnk });
+
+            var nxOppList = new System.Collections.Generic.List<object>();
+            for (int oi = 0; oi < finalKeys.Count; oi++)
+            {
+                if (finalKeys[oi]["in_top30"].ToString() == "not_checked") continue;
+                int oPos = System.Convert.ToInt32(finalKeys[oi]["top_position"]);
+                int oFreq = System.Convert.ToInt32(finalKeys[oi]["freq"]);
+                int oGain = System.Convert.ToInt32(finalKeys[oi]["opp"]);
+                int oR = 5 + (int)System.Math.Min(15.0, System.Math.Sqrt((double)oGain) / 2.0);
+                nxOppList.Add(new { x = (oPos > 0 ? oPos : 33), y = oFreq, r = oR, q = finalKeys[oi]["query"].ToString() });
+            }
+            pageChartData["oppData"] = Newtonsoft.Json.JsonConvert.SerializeObject(nxOppList);
+
+            var nxSum = new System.Collections.Generic.Dictionary<string, object>();
+            nxSum["url"] = pageUrl;
+            nxSum["chartId"] = processed;
+            nxSum["score"] = nxScore;
+            nxSum["keys"] = finalKeys.Count;
+            nxSum["top10"] = nxPosTop3 + nxPos10;
+            nxSum["quick"] = nxQuick.Count;
+            nxSum["gain"] = (int)System.Math.Round(nxVisitsGain);
+            nxSum["problems"] = allProblems.Count;
+            pageSummaries.Add(nxSum);
+
+            allPagesForChart.Add(pageChartData);
+
+            log("Страница обработана: " + pageUrl);
+        }
+        catch (System.Exception exPage)
+        {
+            log("Ошибка на странице " + pageUrl + ": " + exPage.Message);
+            reportRows.Append("<div class='card'><h2>❌ " + HtmlEnc(pageUrl) + "</h2><p class='bad'>Ошибка обработки: " + HtmlEnc(exPage.Message) + "</p></div>");
+        }
+
+        // сохраняем отчёт после каждой ссылки (промежуточно)
+        if (saveAfterEach)
+        {
+            SaveReport.Invoke(false);
+            log("💾 Промежуточный отчёт сохранён: " + reportPath);
+        }
+
+        wait(3);
+    }
+
+    ctx.HideProgressAction.Invoke();
+
+    // НОВОЕ: сохранение истории позиций
+    if (enableHistory)
+    {
+        try
+        {
+            foreach (var nxHo in historyOld)
+                if (!historyNew.ContainsKey(nxHo.Key)) historyNew[nxHo.Key] = nxHo.Value;
+            System.IO.File.WriteAllText(historyPath, Newtonsoft.Json.JsonConvert.SerializeObject(historyNew), System.Text.Encoding.UTF8);
+            log("История позиций сохранена: " + historyPath);
+        }
+        catch (System.Exception exHist)
+        {
+            log("Ошибка сохранения истории: " + exHist.Message);
+        }
+    }
+    log("Wordstat ошибок: " + wsErrors + " | капч Яндекса: " + nxCaptchaHits);
+
+    // финальное сохранение
+    SaveReport.Invoke(true);
+
+    log("");
+    log("══════════════════════════════════════════════════════════");
+    log("ИТОГОВЫЙ ОТЧЁТ СОХРАНЁН: " + reportPath);
+    log("══════════════════════════════════════════════════════════");
+
+    return "OK: обработано " + processed + " страниц. Отчёт: " + reportPath;
+}
+catch (System.Exception ex)
+{
+    try { ctx.HideProgressAction.Invoke(); } catch { }
+    return "ERROR: " + ex.Message;
+}

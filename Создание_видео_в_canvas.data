@@ -1,0 +1,3127 @@
+﻿try
+{
+    // ============================================================
+    //  НАСТРОЙКИ
+    // ============================================================
+    string outFolder = vars.ContainsKey("out_folder")
+        ? vars["out_folder"] : @"C:\Videos";
+    string baseName = vars.ContainsKey("base_name")
+        ? vars["base_name"] : "aibotbrowser_demo";
+    int videoWidth = 1280;
+    if (vars.ContainsKey("video_width"))
+        int.TryParse(vars["video_width"], out videoWidth);
+    int videoHeight = 720;
+    if (vars.ContainsKey("video_height"))
+        int.TryParse(vars["video_height"], out videoHeight);
+    int videoFps = 30;
+    if (vars.ContainsKey("video_fps"))
+        int.TryParse(vars["video_fps"], out videoFps);
+    int videoBitrate = 1500000;
+    if (vars.ContainsKey("video_bitrate"))
+        int.TryParse(vars["video_bitrate"], out videoBitrate);
+    int videoDuration = 30;
+    if (vars.ContainsKey("video_duration"))
+        int.TryParse(vars["video_duration"], out videoDuration);
+    int waitTimeout = 180;
+    if (vars.ContainsKey("wait_timeout"))
+        int.TryParse(vars["wait_timeout"], out waitTimeout);
+    int chunkSize = 400000;
+    if (vars.ContainsKey("chunk_size"))
+        int.TryParse(vars["chunk_size"], out chunkSize);
+    string titleText = vars.ContainsKey("title_text")
+        ? vars["title_text"] : "AiBotBrowser";
+    string subtitleText = vars.ContainsKey("subtitle_text")
+        ? vars["subtitle_text"] : "ИИ-агент для автоматизации браузера";
+    string description = vars.ContainsKey("demo_description")
+        ? vars["demo_description"] : "";
+    int canvasWaitTimeout = 240;
+    if (vars.ContainsKey("canvas_wait_timeout"))
+        int.TryParse(vars["canvas_wait_timeout"], out canvasWaitTimeout);
+
+    if (string.IsNullOrEmpty(outFolder))
+        return "ERROR: не указана папка out_folder";
+    if (string.IsNullOrEmpty(baseName))
+        return "ERROR: не указано base_name";
+
+    if (videoWidth <= 0) videoWidth = 1280;
+    if (videoHeight <= 0) videoHeight = 720;
+    if (videoFps <= 0) videoFps = 30;
+    if (videoBitrate <= 0) videoBitrate = 1500000;
+    if (videoDuration <= 0) videoDuration = 30;
+    if (waitTimeout <= 0) waitTimeout = 180;
+    if (chunkSize <= 0) chunkSize = 400000;
+    if (canvasWaitTimeout <= 0) canvasWaitTimeout = 240;
+
+    if (string.IsNullOrEmpty(description))
+    {
+        description = "Демонстрационное видео продукта " + titleText +
+                      " — " + subtitleText;
+    }
+
+    if (ctx.AiClient == null)
+        return "ERROR: AI-клиент не инициализирован";
+
+    System.IO.Directory.CreateDirectory(outFolder);
+    string demoHtmlPath = System.IO.Path.Combine(outFolder, baseName + ".html");
+    string demoWebmPath = System.IO.Path.Combine(outFolder, baseName + ".webm");
+    string demoTxtPath  = System.IO.Path.Combine(outFolder, baseName + ".txt");
+
+    // ============================================================
+    //  ЗАПРОС К ИИ — ГЕНЕРАЦИЯ HTML С CANVAS-АНИМАЦИЕЙ
+    // ============================================================
+    log("🧠 Запрашиваю у ИИ генерацию canvas-анимации...");
+
+    if (ctx.SetProgressAction != null)
+        ctx.SetProgressAction(0, canvasWaitTimeout, "Генерация canvas через ИИ...");
+
+    // Ограничиваем описание, чтобы не перегружать промпт
+    string descForPrompt = description ?? "";
+    
+
+    string escapedTitle = titleText.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", " ").Replace("\r", "");
+    string escapedSubtitle = subtitleText.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", " ").Replace("\r", "");
+    string escapedDescription = descForPrompt.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "");
+
+    string aiSystemPrompt =
+        "Ты — эксперт по созданию интерактивных canvas-анимаций на JavaScript. " +
+        "Твоя задача — сгенерировать полностью рабочий HTML-файл с canvas-анимацией " +
+        "для демонстрационного видео продукта. " +
+        "Отвечай ТОЛЬКО кодом HTML без пояснений, без markdown-обёрток, без блоков ```html.";
+string exampleCanmvas = @"
+<!DOCTYPE html>
+<html lang='ru'>
+<head>
+<meta charset='UTF-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1.0'>
+<title>Canvas FX Showcase</title>
+<style>
+/* Холст 9:16 вписывается в любой экран без искажений */
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#04070f;font-family:Arial,Helvetica,sans-serif}
+body{display:flex;align-items:center;justify-content:center}
+#cv{display:block;width:min(100vw,56.25vh);height:min(100vh,177.777vw);touch-action:manipulation}
+</style>
+</head>
+<body>
+<canvas id='cv' width='720' height='1280'></canvas>
+<script>
+const cv=document.getElementById('cv'), g=cv.getContext('2d'), W=720, H=1280, TAU=Math.PI*2;
+
+/* ============ 1. УТИЛИТЫ ============ */
+const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
+const lerp=(a,b,t)=>a+(b-a)*t;
+const seg=(p,a,b)=>clamp((p-a)/(b-a));           // кусок таймлайна: p внутри [a..b] -> 0..1
+// Easing: io = плавный старт/финиш, out = быстрый старт и мягкая остановка,
+// back = перелёт и возврат (пружинка), elastic = дрожащая «резинка»
+const E={
+  io:t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2,
+  out:t=>1-Math.pow(1-t,4),
+  back:t=>1+2.70158*Math.pow(t-1,3)+1.70158*Math.pow(t-1,2),
+  elastic:t=>t===0||t===1?t:Math.pow(2,-10*t)*Math.sin((t*10-.75)*TAU/3)+1
+};
+let seed=7; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647; // детерминированный random
+
+/* ============ 2. ТЕКСТ ============ */
+// Универсальный текст. glow = неоновое свечение через shadowBlur. color может быть градиентом.
+function txt(s,x,y,size,color,o={}){
+  g.save(); g.globalAlpha*=(o.alpha===undefined?1:o.alpha);
+  g.font=(o.w||900)+' '+size+'px Arial,Helvetica,sans-serif';
+  g.textAlign=o.a||'center'; g.textBaseline='middle';
+  if(o.glow){g.shadowColor=o.gc||'#7fe7ff'; g.shadowBlur=o.glow;}
+  if(o.stroke){g.lineWidth=o.lw||2; g.strokeStyle=color; g.strokeText(s,x,y);}
+  else{g.fillStyle=color; g.fillText(s,x,y);}
+  g.restore();
+}
+// Побуквенная анимация: каждая буква вылетает снизу с пружиной (back), поворотом и fade
+function letters(s,x,y,size,p,color,glow){
+  g.font='900 '+size+'px Arial'; const w=g.measureText(s).width; let cx=x-w/2;
+  for(let i=0;i<s.length;i++){
+    const cw=g.measureText(s[i]).width, q=E.back(seg(p,i*.05,i*.05+.3));
+    g.save(); g.translate(cx+cw/2,y+(1-q)*90); g.rotate((1-q)*.6); g.globalAlpha*=clamp(q*2);
+    txt(s[i],0,0,size,color,{glow:glow}); g.restore(); cx+=cw;
+  }
+}
+
+/* ============ 3. ФОН: АВРОРА + ПЕРСПЕКТИВНАЯ СЕТКА ============ */
+// Цветные радиальные пятна плавают по синусоидам; режим 'lighter' складывает свет (эффект северного сияния)
+function aurora(t){
+  g.fillStyle='#050912'; g.fillRect(0,0,W,H);
+  g.save(); g.globalCompositeOperation='lighter';
+  const cols=['70,110,255','0,215,190','185,85,255','255,80,150'];
+  for(let i=0;i<4;i++){
+    const x=W/2+Math.sin(t*.5+i*1.7)*280, y=H/2+Math.cos(t*.4+i*2.3)*430, r=390+Math.sin(t+i)*60;
+    const gr=g.createRadialGradient(x,y,0,x,y,r);
+    gr.addColorStop(0,'rgba('+cols[i]+',.26)'); gr.addColorStop(1,'rgba('+cols[i]+',0)');
+    g.fillStyle=gr; g.fillRect(0,0,W,H);
+  }
+  g.restore();
+  // Сетка «в бесконечность»: линии сходятся в точку схода, горизонтали бегут на зрителя (квадратичная перспектива)
+  g.save(); g.strokeStyle='rgba(120,200,255,.13)'; g.lineWidth=1.5; g.beginPath();
+  for(let i=-12;i<=12;i++){g.moveTo(360,790); g.lineTo(360+i*170,H);}
+  for(let k=0;k<10;k++){const z=((k+t*.6)%10)/10, y=790+Math.pow(z,2.2)*490; g.moveTo(0,y); g.lineTo(W,y);}
+  g.stroke(); g.restore();
+}
+
+/* ============ 4. ЧАСТИЦЫ: параллакс, созвездие линий, отталкивание от курсора ============ */
+const mouse={x:-999,y:-999}, ripples=[];
+const P=Array.from({length:70},()=>({x:rnd()*W,y:rnd()*H,z:.3+rnd()*.7,vx:(rnd()-.5)*22,vy:-10-rnd()*28}));
+function particles(dt){
+  for(const p of P){
+    p.x+=p.vx*p.z*dt; p.y+=p.vy*p.z*dt;                       // глубина z = скорость (параллакс)
+    if(p.y<-6)p.y=H+6; if(p.x<-6)p.x=W+6; if(p.x>W+6)p.x=-6;
+    const dx=p.x-mouse.x, dy=p.y-mouse.y, d=dx*dx+dy*dy;
+    if(d<20000){const k=Math.sqrt(d)||1; p.x+=dx/k*60*dt; p.y+=dy/k*60*dt;}  // отталкивание
+  }
+  g.lineWidth=1;
+  for(let i=0;i<P.length;i++)for(let j=i+1;j<P.length;j++){
+    const dx=P[i].x-P[j].x, dy=P[i].y-P[j].y, d=Math.sqrt(dx*dx+dy*dy);
+    if(d<130){g.strokeStyle='rgba(140,220,255,'+(1-d/130)*.2+')'; g.beginPath(); g.moveTo(P[i].x,P[i].y); g.lineTo(P[j].x,P[j].y); g.stroke();}
+  }
+  for(const p of P){g.fillStyle='rgba(170,235,255,'+(.2+.5*p.z)+')'; g.beginPath(); g.arc(p.x,p.y,1+p.z*2.2,0,TAU); g.fill();}
+}
+
+/* ============ 5. СТЕКЛЯННАЯ КАРТОЧКА (glassmorphism) ============ */
+// Градиентная заливка + тень + рамка + «блик», бегущий по клипу карточки
+function glass(x,y,w,h,p,accent,t){
+  g.save(); g.translate(0,(1-E.out(p))*70); g.globalAlpha*=p;
+  g.shadowColor='rgba(0,0,0,.55)'; g.shadowBlur=40; g.shadowOffsetY=20;
+  g.beginPath(); g.roundRect(x,y,w,h,30);
+  const gr=g.createLinearGradient(x,y,x+w,y+h); gr.addColorStop(0,'rgba(255,255,255,.17)'); gr.addColorStop(1,'rgba(255,255,255,.04)');
+  g.fillStyle=gr; g.fill();
+  g.shadowColor='transparent'; g.strokeStyle='rgba(255,255,255,.24)'; g.lineWidth=1.5; g.stroke();
+  g.save(); g.clip();                                             // блик не выходит за края
+  const sx=x+(((t*.35)%1.7)-.35)*w, sg=g.createLinearGradient(sx-70,0,sx+70,0);
+  sg.addColorStop(0,'rgba(255,255,255,0)'); sg.addColorStop(.5,'rgba(255,255,255,.2)'); sg.addColorStop(1,'rgba(255,255,255,0)');
+  g.fillStyle=sg; g.fillRect(sx-70,y,140,h); g.restore();
+  g.fillStyle=accent; g.beginPath(); g.roundRect(x,y+h*.2,7,h*.6,3); g.fill();  // цветной маркер слева
+  g.restore();
+}
+
+/* ============ 6. 3D БЕЗ БИБЛИОТЕК: поворот + перспективная проекция ============ */
+function rot3(v,a,b){ // вращение вокруг Y (a) и X (b)
+  let [x,y,z]=v, c=Math.cos(a), s=Math.sin(a); [x,z]=[x*c+z*s,-x*s+z*c];
+  c=Math.cos(b); s=Math.sin(b); [y,z]=[y*c-z*s,y*s+z*c]; return [x,y,z];
+}
+const proj=(v,cx,cy)=>{const f=650/(650+v[2]); return [cx+v[0]*f,cy+v[1]*f,f];};
+
+/* ============ 7. КОНФЕТТИ (формула, а не симуляция: позиция = f(время)) ============ */
+const CF=Array.from({length:130},()=>({a:rnd()*TAU,sp:200+rnd()*520,r:rnd()*TAU,rs:3+rnd()*9,c:'hsl('+Math.floor(rnd()*360)+',90%,62%)',s:8+rnd()*10}));
+
+/* ============ 8. СЦЕНЫ (p = прогресс сцены 0..1, t = общее время) ============ */
+function S0(p,t){ // ЗАГОЛОВОК: пульс-кольца, побуквенный вылет, градиентный текст, typewriter
+  for(let i=0;i<3;i++){const q=(t*.35+i/3)%1; g.strokeStyle='rgba(120,220,255,'+.4*(1-q)+')'; g.lineWidth=2; g.beginPath(); g.arc(360,520,70+q*330,0,TAU); g.stroke();}
+  const lg=g.createLinearGradient(140+Math.sin(t)*120,0,580+Math.sin(t)*120,0); // градиент едет вместе со временем
+  lg.addColorStop(0,'#7fe7ff'); lg.addColorStop(.5,'#c49bff'); lg.addColorStop(1,'#ff86c8');
+  letters('CANVAS',360,470,130,p,lg,30); letters('MOTION',360,610,130,seg(p,.1,1),'#ffffff',18);
+  const w=E.out(seg(p,.3,.6))*420; g.fillStyle=lg; g.fillRect(360-w/2,690,w,4);   // линия «раскрывается» от центра
+  const s='эффекты и техники Canvas 2D', n=Math.floor(seg(p,.45,.85)*s.length);   // печатная машинка
+  g.font='700 30px Arial'; const sw=g.measureText(s).width;
+  txt(s.slice(0,n)+(Math.floor(t*3)%2&&p<.95?'▌':''),360-sw/2,760,30,'#bcd9ec',{a:'left',w:700});
+}
+function S1(p,t){ // ТИПОГРАФИКА: glitch, neon-flicker, контур-пунктир, волна букв
+  txt('ТИПОГРАФИКА',360,130,26,'#9ec2dc',{w:700});
+  const spike=Math.sin(t*9)>.8||Math.sin(t*23)>.96, j=spike?(rnd()-.5)*34:0;
+  g.save(); g.globalCompositeOperation='lighter';                 // RGB-split: три копии со сдвигом складываются светом
+  txt('GLITCH',360+j-7,300,128,'#ff2d55'); txt('GLITCH',360+j+7,300,128,'#00e5ff'); txt('GLITCH',360+j,300,128,'#444');
+  g.restore();
+  if(spike)for(let i=0;i<4;i++){const y=230+rnd()*140,h=8+rnd()*24; g.drawImage(cv,0,y,W,h,(rnd()-.5)*70,y,W,h);} // сдвиг горизонтальных полос
+  const f=Math.sin(t*3.1)>.93?.3:1;                                // неон: 3 прохода с разным blur + белое ядро, редкое мигание
+  for(const k of [50,24,10])txt('NEON',360,520,150,'#ff4dd8',{glow:k,alpha:f});
+  txt('NEON',360,520,150,'#fff',{alpha:f});
+  g.save(); g.font='900 118px Arial'; g.textAlign='center'; g.textBaseline='middle';
+  g.setLineDash([260,260]); g.lineDashOffset=-t*220; g.lineWidth=3; g.strokeStyle='#6df0c8'; // «рисующийся» контур
+  g.shadowColor='#6df0c8'; g.shadowBlur=14; g.strokeText('OUTLINE',360,740); g.restore();
+  const wv='WAVE'; g.font='900 130px Arial'; const ww=g.measureText(wv).width; let cx=360-ww/2;
+  for(let i=0;i<wv.length;i++){const cw=g.measureText(wv[i]).width;               // каждая буква на своей фазе синуса
+    txt(wv[i],cx+cw/2,960+Math.sin(t*3+i*.8)*32,130,'hsl('+(200+i*40+t*30)%360+',90%,68%)',{glow:12}); cx+=cw;}
+}
+function S2(p,t){ // UI: карточки со стаггером, счётчик, кольцо-прогресс, мини-гистограмма
+  txt('GLASS UI',360,110,26,'#9ec2dc',{w:700});
+  const ap=i=>E.out(seg(p,i*.12,i*.12+.3));
+  glass(60,190,600,300,ap(0),'#7fe7ff',t);
+  txt('Пользователей',100,250,26,'#bcd9ec',{a:'left',w:700});
+  txt(Math.floor(12480*E.out(seg(p,.1,.6))).toLocaleString('ru-RU'),100,360,110,'#fff',{a:'left',glow:16,gc:'#7fe7ff',alpha:ap(0)}); // числовой счётчик
+  glass(60,540,600,300,ap(1),'#c49bff',t);
+  const rp=E.out(seg(p,.3,.8)), cx=210,cy=690;
+  g.save(); g.globalAlpha*=ap(1); g.lineWidth=24; g.lineCap='round';
+  g.strokeStyle='rgba(255,255,255,.1)'; g.beginPath(); g.arc(cx,cy,95,0,TAU); g.stroke();
+  const rg=g.createLinearGradient(cx-95,cy,cx+95,cy); rg.addColorStop(0,'#7fe7ff'); rg.addColorStop(1,'#c49bff');
+  g.strokeStyle=rg; g.shadowColor='#9bb8ff'; g.shadowBlur=22; g.beginPath(); g.arc(cx,cy,95,-Math.PI/2,-Math.PI/2+TAU*.87*rp); g.stroke(); g.restore();
+  txt(Math.round(87*rp)+'%',cx,cy,52,'#fff',{alpha:ap(1)}); txt('Загрузка',430,660,32,'#fff',{a:'left',alpha:ap(1)}); txt('обработано',430,710,24,'#9ec2dc',{a:'left',w:600,alpha:ap(1)});
+  glass(60,890,600,300,ap(2),'#ff86c8',t);
+  for(let i=0;i<14;i++){const q=E.elastic(seg(p,.4+i*.02,.7+i*.02)), h=(.35+.65*Math.abs(Math.sin(i*1.3+1)))*180*q;
+    g.fillStyle='hsl('+(320+i*6)+',85%,68%)'; g.globalAlpha=ap(2); g.beginPath(); g.roundRect(100+i*38,1140-h,24,h,7); g.fill();} g.globalAlpha=1;
+}
+function S3(p,t){ // ГРАФИКИ: столбцы с elastic, линия с площадью, «бегущая» точка
+  txt('ДАННЫЕ',360,110,26,'#9ec2dc',{w:700});
+  const v=[.5,.8,.6,.95,.7,.85,.55];
+  for(let i=0;i<7;i++){
+    const q=E.elastic(seg(p,i*.06,i*.06+.5)), h=v[i]*380*q, x=80+i*84, gr=g.createLinearGradient(0,660-h,0,660);
+    gr.addColorStop(0,'#7fe7ff'); gr.addColorStop(1,'#4e6bff');
+    g.fillStyle=gr; g.shadowColor='#4e6bff'; g.shadowBlur=18; g.beginPath(); g.roundRect(x,660-h,60,Math.max(h,1),[14,14,0,0]); g.fill(); g.shadowBlur=0;
+  }
+  g.strokeStyle='rgba(255,255,255,.2)'; g.beginPath(); g.moveTo(60,660); g.lineTo(660,660); g.stroke();
+  const pts=[.2,.5,.35,.7,.55,.9,.75,1], n=pts.length, gx=i=>80+i*(560/(n-1)), gy=i=>1160-pts[i]*300, pr=E.io(seg(p,.35,.9));
+  g.save(); g.beginPath(); g.rect(60,760,560*0+ (80+560*pr-60),480); g.clip();   // линия «рисуется» через растущий clip
+  g.beginPath(); for(let i=0;i<n;i++)i?g.lineTo(gx(i),gy(i)):g.moveTo(gx(i),gy(i));
+  g.lineWidth=6; g.lineJoin='round'; g.strokeStyle='#6df0c8'; g.shadowColor='#6df0c8'; g.shadowBlur=20; g.stroke(); g.shadowBlur=0;
+  g.lineTo(gx(n-1),1160); g.lineTo(gx(0),1160); const ag=g.createLinearGradient(0,860,0,1160); ag.addColorStop(0,'rgba(109,240,200,.35)'); ag.addColorStop(1,'rgba(109,240,200,0)');
+  g.fillStyle=ag; g.fill(); g.restore();                                          // градиентная заливка под линией
+  const fi=pr*(n-1), i0=Math.min(n-2,Math.floor(fi)), f=fi-i0, dx=lerp(gx(i0),gx(i0+1),f), dy=lerp(gy(i0),gy(i0+1),f);
+  txt('',0,0,1,'#000'); g.fillStyle='#fff'; g.shadowColor='#6df0c8'; g.shadowBlur=30; g.beginPath(); g.arc(dx,dy,10+3*Math.sin(t*8),0,TAU); g.fill(); g.shadowBlur=0;
+}
+function S4(p,t){ // 3D: вращающийся каркасный куб и сфера из точек (числа Фибоначчи)
+  txt('3D',360,110,26,'#9ec2dc',{w:700});
+  const a=t*.8, b=t*.5, s=170*E.out(seg(p,0,.4));
+  const V=[]; for(let i=0;i<8;i++)V.push([(i&1?1:-1)*s,(i&2?1:-1)*s,(i&4?1:-1)*s]);
+  const pv=V.map(v=>proj(rot3(v,a,b),360,430));
+  g.save(); g.lineWidth=3; g.strokeStyle='#7fe7ff'; g.shadowColor='#7fe7ff'; g.shadowBlur=16; g.beginPath();
+  for(let i=0;i<8;i++)for(const m of [1,2,4])if(!(i&m)){g.moveTo(pv[i][0],pv[i][1]); g.lineTo(pv[i|m][0],pv[i|m][1]);}
+  g.stroke(); g.restore();
+  for(const q of pv){g.fillStyle='#fff'; g.beginPath(); g.arc(q[0],q[1],5,0,TAU); g.fill();}
+  const N=240, R=200*E.out(seg(p,.1,.6)), ga=Math.PI*(3-Math.sqrt(5));
+  for(let i=0;i<N;i++){                                                             // точки равномерно на сфере
+    const y=1-i/(N-1)*2, r=Math.sqrt(1-y*y), th=ga*i, q=proj(rot3([Math.cos(th)*r*R,y*R,Math.sin(th)*r*R],-a*.7,b*.6),360,950);
+    g.fillStyle='hsla('+(260+i*.4)+',90%,70%,'+clamp(q[2]*q[2]*.9,.15,1)+')'; g.beginPath(); g.arc(q[0],q[1],2+q[2]*2.5,0,TAU); g.fill(); // глубина -> размер и яркость
+  }
+}
+function S5(p,t){ // ОРГАНИКА: живая капля (blob), световые волны, орбиты со шлейфом
+  txt('ОРГАНИКА',360,110,26,'#9ec2dc',{w:700});
+  const k=E.out(seg(p,0,.4));
+  g.beginPath(); for(let i=0;i<=120;i++){const a=i/120*TAU, r=(150+22*Math.sin(a*3+t*2)+16*Math.sin(a*5-t*1.6)+9*Math.sin(a*7+t*3))*k;
+    const x=360+Math.cos(a)*r, y=400+Math.sin(a)*r; i?g.lineTo(x,y):g.moveTo(x,y);} g.closePath();
+  const bg=g.createRadialGradient(320,350,10,360,400,190); bg.addColorStop(0,'#ffd0f0'); bg.addColorStop(.5,'#b06bff'); bg.addColorStop(1,'#3b2bd6');
+  g.save(); g.fillStyle=bg; g.shadowColor='#b06bff'; g.shadowBlur=60; g.fill(); g.restore();
+  g.save(); g.globalCompositeOperation='lighter'; g.lineWidth=4; g.lineCap='round';
+  for(let w=0;w<4;w++){g.strokeStyle='hsla('+(170+w*40)+',90%,60%,.7)'; g.shadowColor=g.strokeStyle; g.shadowBlur=14; g.beginPath();
+    for(let x=0;x<=W;x+=6){const y=740+w*22+Math.sin(x*.012+t*2+w)*40+Math.sin(x*.03-t*3)*12; x?g.lineTo(x,y):g.moveTo(x,y);} g.stroke();}
+  g.restore();
+  for(let o=0;o<3;o++){const R=70+o*50, sp=1.6-o*.4;
+    g.strokeStyle='rgba(255,255,255,.1)'; g.beginPath(); g.arc(360,1030,R,0,TAU); g.stroke();
+    for(let j=0;j<22;j++){const a=t*sp-j*.07;                                      // шлейф: предыдущие позиции, меньше и прозрачнее
+      g.fillStyle='hsla('+(180+o*60)+',95%,70%,'+(1-j/22)*.9+')'; g.beginPath(); g.arc(360+Math.cos(a)*R,1030+Math.sin(a)*R,7*(1-j/26),0,TAU); g.fill();}}
+}
+function S6(p,t){ // ЦИФРОВОЙ ПУЛЬТ: радар (conic-градиент), эквалайзер с отражением
+  txt('ПУЛЬТ',360,110,26,'#9ec2dc',{w:700});
+  const cx=360, cy=430, R=250*E.out(seg(p,0,.3)), sw=(t*1.4)%TAU;
+  g.strokeStyle='rgba(109,240,200,.25)'; g.lineWidth=1.5;
+  for(let i=1;i<=4;i++){g.beginPath(); g.arc(cx,cy,R*i/4,0,TAU); g.stroke();}
+  g.beginPath(); g.moveTo(cx-R,cy); g.lineTo(cx+R,cy); g.moveTo(cx,cy-R); g.lineTo(cx,cy+R); g.stroke();
+  if(g.createConicGradient){const cg=g.createConicGradient(sw-TAU/4*0,cx,cy); cg.addColorStop(0,'rgba(109,240,200,.55)'); cg.addColorStop(.3,'rgba(109,240,200,0)'); cg.addColorStop(1,'rgba(109,240,200,0)');
+    g.fillStyle=cg; g.beginPath(); g.arc(cx,cy,R,0,TAU); g.fill();}              // «конус» сканера
+  g.strokeStyle='#6df0c8'; g.lineWidth=3; g.beginPath(); g.moveTo(cx,cy); g.lineTo(cx+Math.cos(sw)*R,cy+Math.sin(sw)*R); g.stroke();
+  for(let i=0;i<6;i++){const a=i*1.9+.5, d=R*(.3+.6*((i*37)%10)/10), diff=((sw-a)%TAU+TAU)%TAU, br=1-diff/TAU;  // цель ярче, когда луч только что прошёл
+    g.fillStyle='rgba(255,255,255,'+(.15+.85*br)+')'; g.shadowColor='#6df0c8'; g.shadowBlur=20*br; g.beginPath(); g.arc(cx+Math.cos(a)*d,cy+Math.sin(a)*d,7,0,TAU); g.fill(); g.shadowBlur=0;}
+  const base=1130;
+  for(let i=0;i<24;i++){
+    const h=(40+(Math.sin(t*3+i*.7)*.5+.5)*(Math.sin(t*5+i*1.3)*.5+.5)*230)*E.out(seg(p,.1+i*.01,.5)), x=60+i*25.5, c='hsl('+(170+i*7)+',90%,62%)';
+    g.fillStyle=c; g.beginPath(); g.roundRect(x,base-h,18,h,6); g.fill();
+    g.save(); g.globalAlpha=.2; g.translate(0,base*2+8); g.scale(1,-1); g.beginPath(); g.roundRect(x,base-h*.5,18,h*.5,6); g.fill(); g.restore(); // зеркальное отражение
+  }
+}
+function S7(p,t){ // ФИНАЛ: рисующаяся галочка, конфетти по формуле, shockwave
+  const cp=E.out(seg(p,0,.35));
+  g.save(); g.lineCap='round'; g.lineJoin='round'; g.shadowColor='#6df0c8'; g.shadowBlur=30; g.strokeStyle='#6df0c8'; g.lineWidth=16;
+  g.beginPath(); g.arc(360,650,150,-Math.PI/2,-Math.PI/2+TAU*cp); g.stroke();
+  const q1=seg(p,.3,.42), q2=seg(p,.42,.6), A=[280,660], B=[335,715], C=[445,590];  // галочка = две линии, рисуются по очереди
+  if(q1>0){g.beginPath(); g.moveTo(A[0],A[1]); g.lineTo(lerp(A[0],B[0],q1),lerp(A[1],B[1],q1)); if(q2>0)g.lineTo(lerp(B[0],C[0],q2),lerp(B[1],C[1],q2)); g.stroke();}
+  g.restore();
+  if(p>.42){const s=(p-.42)*4;
+    const sq=clamp(s/1.2); g.strokeStyle='rgba(255,255,255,'+(1-sq)*.6+')'; g.lineWidth=6*(1-sq); g.beginPath(); g.arc(360,650,150+sq*450,0,TAU); g.stroke(); // ударная волна
+    for(const c of CF){const x=360+Math.cos(c.a)*c.sp*s*.75, y=650+Math.sin(c.a)*c.sp*s*.75+420*s*s;   // выстрел + гравитация
+      g.save(); g.translate(x,y); g.rotate(c.r+c.rs*s); g.scale(1,Math.cos(c.rs*s*1.3));                // «переворот» листика
+      g.globalAlpha=clamp(1.6-s*.6); g.fillStyle=c.c; g.fillRect(-c.s/2,-c.s/4,c.s,c.s/2); g.restore();}}
+  letters('ГОТОВО',360,960,112,seg(p,.5,1),'#ffffff',22);
+  txt('нажми — рябь   ·   пробел — пауза',360,1080,24,'#9ec2dc',{w:600,alpha:E.out(seg(p,.7,.95))});
+}
+const scenes=[S0,S1,S2,S3,S4,S5,S6,S7];
+const names=['градиент-текст · побуквенный вылет · typewriter · пульс-кольца','glitch · RGB-split · neon · dash-контур · волна','glassmorphism · счётчик · кольцо-прогресс · stagger','elastic-столбцы · clip-линия · градиентная заливка','3D-проекция · куб · сфера Фибоначчи','blob · lighter-волны · орбиты со шлейфом','радар conic-градиент · эквалайзер · отражение','draw-галочка · конфетти · shockwave'];
+
+/* ============ 9. ПОСТОБРАБОТКА ============ */
+const bloomC=document.createElement('canvas'); bloomC.width=180; bloomC.height=320; const bx=bloomC.getContext('2d');
+const scan=document.createElement('canvas'); scan.width=4; scan.height=4; const sx=scan.getContext('2d'); sx.fillStyle='rgba(0,0,0,.16)'; sx.fillRect(0,0,4,1);
+const scanPat=g.createPattern(scan,'repeat');
+const vig=g.createRadialGradient(360,640,420,360,640,900); vig.addColorStop(0,'rgba(0,0,0,0)'); vig.addColorStop(1,'rgba(0,0,0,.7)');
+function post(t){
+  bx.clearRect(0,0,180,320); bx.drawImage(cv,0,0,180,320);                 // Bloom: уменьшили, размыли, добавили светом
+  g.save(); g.globalCompositeOperation='lighter'; g.globalAlpha=.55; g.filter='blur(8px)'; g.drawImage(bloomC,0,0,W,H); g.restore();
+  g.fillStyle=vig; g.fillRect(0,0,W,H);                                    // Виньетка: затемнение углов
+  g.fillStyle=scanPat; g.fillRect(0,0,W,H);                                // Сканлайны: ретро-ЭЛТ
+  g.fillStyle='rgba(255,255,255,.07)'; for(let i=0;i<60;i++)g.fillRect(Math.random()*W,Math.random()*H,1.5,1.5); // Зерно
+}
+
+/* ============ 10. ГЛАВНЫЙ ЦИКЛ ============ */
+const SL=4, TR=.16;                       // 4 сек на сцену, 16% сцены уходит на переход
+let clock=0, last=0, paused=false;
+function frame(now){
+  const dt=paused?0:Math.min(.05,(now-(last||now))/1000); last=now; clock+=dt;
+  const el=clock%(SL*scenes.length), idx=Math.floor(el/SL), p=(el%SL)/SL, t=clock;
+  g.save();
+  const sh=Math.max(0,1-p*8)*10; if(sh>0&&clock>SL)g.translate((Math.random()-.5)*sh,(Math.random()-.5)*sh); // Camera shake в начале сцены
+  aurora(t); particles(dt);
+  if(p<TR&&clock>SL){                                                       // Круговой wipe-переход: новая сцена внутри растущего clip-круга
+    scenes[(idx+scenes.length-1)%scenes.length](1,t);
+    const r=E.io(p/TR)*1250; g.save(); g.beginPath(); g.arc(360,900,r,0,TAU); g.clip();
+    aurora(t); scenes[idx](p,t); g.restore();
+    g.strokeStyle='rgba(180,240,255,'+(1-p/TR)+')'; g.lineWidth=6; g.beginPath(); g.arc(360,900,r,0,TAU); g.stroke();
+  }else scenes[idx](p,t);
+  for(let i=ripples.length-1;i>=0;i--){const q=(clock-ripples[i].t)/1.2;   // Ripple по клику: расширяющееся кольцо
+    if(q>1){ripples.splice(i,1);continue;}
+    g.strokeStyle='rgba(150,235,255,'+(1-q)*.8+')'; g.lineWidth=5*(1-q); g.beginPath(); g.arc(ripples[i].x,ripples[i].y,10+E.out(q)*220,0,TAU); g.stroke();}
+  if(mouse.x>0){const sg=g.createRadialGradient(mouse.x,mouse.y,0,mouse.x,mouse.y,140); sg.addColorStop(0,'rgba(150,230,255,.16)'); sg.addColorStop(1,'rgba(150,230,255,0)');
+    g.fillStyle=sg; g.fillRect(mouse.x-140,mouse.y-140,280,280);}          // Spotlight под курсором
+  g.restore();
+  post(t);
+  g.fillStyle='rgba(255,255,255,.12)'; g.fillRect(40,1226,640,4);          // HUD: общий прогресс-бар
+  g.fillStyle='#7fe7ff'; g.fillRect(40,1226,640*(el/(SL*scenes.length)),4);
+  txt(names[idx],360,1254,17,'#8fb2c9',{w:600});
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ============ 11. ВВОД ============ */
+function pos(e){const r=cv.getBoundingClientRect(); return {x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};}
+cv.addEventListener('mousemove',e=>{const q=pos(e); mouse.x=q.x; mouse.y=q.y;});
+cv.addEventListener('mouseleave',()=>{mouse.x=mouse.y=-999;});
+cv.addEventListener('click',e=>{const q=pos(e); ripples.push({x:q.x,y:q.y,t:clock});});
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault(); paused=!paused;}});
+</script>
+</body>
+</html>
+
+";
+
+    string aiUserPrompt =
+    "Сгенерируй ОДИН ПОЛНЫЙ HTML-файл с canvas-анимацией для видео-демонстрации продукта.\n\n" +
+    "═══════════════════════════════════════════════\n" +
+    "ПАРАМЕТРЫ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "Заголовок продукта: " + titleText + "\n" +
+    "Подзаголовок: " + subtitleText + "\n" +
+    "Описание продукта (главный источник содержания):\n" +
+    escapedDescription + "\n\n" +
+    "Ширина canvas: " + videoWidth + " px\n" +
+    "Высота canvas: " + videoHeight + " px\n" +
+    "FPS: 30 (используй 30, не 60 — 60 тормозит в старом Chromium)\n" +
+    "Битрейт: " + videoBitrate + " бит/с\n" +
+    "Длительность видео: " + videoDuration + " секунд\n\n" +
+    "═══════════════════════════════════════════════\n" +
+    "⚠️ КРИТИЧНО: БРАУЗЕР — CHROMIUM 84 (2020 ГОДА)\n" +
+    "═══════════════════════════════════════════════\n" +
+    "Многие современные API НЕ работают. Не используй:\n" +
+    "- g.roundRect() — НЕ существует в Chromium 84\n" +
+    "- g.shadowBlur — ОЧЕНЬ медленно\n" +
+    "- g.createRadialGradient внутри frame() — перегрузка GC\n" +
+    "- CSS filter: blur(), backdrop-filter — медленно\n" +
+    "- Тяжёлые регулярные выражения\n\n" +
+    "Скруглённые прямоугольники — через СВОЮ функцию:\n" +
+    "function rr(x,y,w,h,r){\n" +
+    "  g.beginPath();\n" +
+    "  g.moveTo(x+r,y); g.lineTo(x+w-r,y);\n" +
+    "  g.quadraticCurveTo(x+w,y,x+w,y+r);\n" +
+    "  g.lineTo(x+w,y+h-r);\n" +
+    "  g.quadraticCurveTo(x+w,y+h,x+w-r,y+h);\n" +
+    "  g.lineTo(x+r,y+h);\n" +
+    "  g.quadraticCurveTo(x,y+h,x,y+h-r);\n" +
+    "  g.lineTo(x,y+r);\n" +
+    "  g.quadraticCurveTo(x,y,x+r,y);\n" +
+    "  g.closePath();\n" +
+        "}\n\n" +
+    "═══════════════════════════════════════════════\n" +
+    "📐 ФОН — ГЕНЕРИРУЕТСЯ ОДИН РАЗ В OFFSCREEN CANVAS\n" +
+    "═══════════════════════════════════════════════\n" +
+    "Фон НЕ пересчитывается каждый кадр.\n\n" +
+    "Создай отдельный offscreen canvas:\n\n" +
+    "var bgCanvas = document.createElement('canvas');\n" +
+    "bgCanvas.width = W;\n" +
+    "bgCanvas.height = H;\n" +
+    "(function(){\n" +
+    "  var bg = bgCanvas.getContext('2d');\n" +
+    "  // Здесь необходимо создать УНИКАЛЬНЫЙ фон.\n" +
+    "  // Фон должен быть сгенерирован самостоятельно для КАЖДОГО нового запуска.\n" +
+    "  // ЗАПРЕЩЕНО копировать предыдущие варианты фона.\n" +
+    "  // ЗАПРЕЩЕНО использовать фиксированный шаблон.\n" +
+    "  // ЗАПРЕЩЕНО выбирать фон из заранее заданного списка.\n" +
+    "  // Каждый запуск должен иметь НОВУЮ визуальную композицию:\n" +
+    "  // - другое расположение элементов;\n" +
+    "  // - другую геометрию;\n" +
+    "  // - другую композиционную структуру;\n" +
+    "  // - другую интенсивность;\n" +
+    "  // - другое сочетание разрешённых визуальных приёмов.\n" +
+    "  // Используй случайность для генерации параметров:\n" +
+    "  // Math.random() должен влиять на расположение, размеры, количество,\n" +
+    "  // направление, прозрачность и/или форму элементов.\n" +
+    "  // НО случайность должна создавать ЦЕЛОСТНУЮ композицию.\n" +
+    "  // Возможные КАТЕГОРИИ визуальных приёмов:\n" +
+    "  // - мягкие абстрактные формы\n" +
+    "  // - крупные геометрические области\n" +
+    "  // - диагональная композиция\n" +
+    "  // - асимметричная композиция\n" +
+    "  // - крупные световые области\n" +
+    "  // - минималистичные линии\n" +
+    "  // - тонкие дуги\n" +
+    "  // - концентрические формы\n" +
+    "  // - абстрактные волны\n" +
+    "  // - крупные прозрачные фигуры\n" +
+    "  // - глубокий градиент с локальным акцентом\n" +
+    "  // ВАЖНО:\n" +
+    "  // - не создавай стандартную grid-сетку;\n" +
+    "  // - не используй равномерный шаг элементов;\n" +
+    "  // - не делай фон визуально перегруженным.\n" +
+    "})();\n\n" +
+    "Внутри frame() фон рисуется ТОЛЬКО одной операцией:\n" +
+    "g.drawImage(bgCanvas, 0, 0);\n\n" +
+    "═══════════════════════════════════════════════\n" +
+    "⚠️ ПРАВИЛА УНИКАЛЬНОСТИ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "1. НЕ используй заранее подготовленные варианты A/B/C/D/E.\n" +
+    "2. НЕ повторяй одну и ту же структуру.\n" +
+    "3. Каждый новый запуск должен генерировать новую композицию.\n" +
+    "4. Случайные значения — прежде всего для ГЕОМЕТРИИ и КОМПОЗИЦИИ.\n" +
+    "5. Не используй равномерное распределение элементов.\n" +
+    "6. Используй 1–4 крупных визуальных элемента.\n" +
+    "7. Элементы должны иметь разные размеры и положение.\n" +
+    "8. Допускается случайность цвета, прозрачности, масштаба, поворота.\n" +
+    "9. Цветовая палитра должна оставаться гармоничной.\n" +
+    "10. Уникальность должна быть ВИЗУАЛЬНОЙ, а не только технической.\n" +
+    "11. Не создавай сетку, паттерн, регулярные ряды.\n" +
+    "12. Не используй shadowBlur в массовых повторяющихся элементах.\n" +
+    "13. Не создавай тяжёлые циклы, выполняемые каждый кадр.\n\n" +
+    "═══════════════════════════════════════════════\n" +
+    "🎨 ЦЕЛЬ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "Каждый запуск должен выглядеть так, будто дизайнер создал\n" +
+    "НОВЫЙ фон специально для этого изображения.\n" +
+    "Два последовательных запуска должны заметно отличаться\n" +
+    "по композиции, но оба — как части одной визуальной системы.\n" +
+    "Уникальность достигается комбинацией:\n" +
+    "composition + geometry + position + scale + direction +\n" +
+    "opacity + gradients + controlled randomness.\n" +
+    "Не просто random color.\n\n" +
+    "═══════════════════════════════════════════════\n" +
+    "ЖЁСТКИЕ ТРЕБОВАНИЯ К HTML\n" +
+    "═══════════════════════════════════════════════\n" +
+    "1. Один HTML-файл, никаких внешних зависимостей.\n" +
+    "2. <canvas id='cv' width='" + videoWidth + "' height='" + videoHeight + "'></canvas>\n" +
+    "3. <div id='status'>rec</div> внизу.\n" +
+    "4. <script> с логикой canvas-анимации.\n\n" +
+    "═══════════════════════════════════════════════\n" +
+    "ЗАПИСЬ ВИДЕО (СКОПИРУЙ ЭТОТ БЛОК БЕЗ ИЗМЕНЕНИЙ)\n" +
+    "═══════════════════════════════════════════════\n" +
+    "var cv=document.getElementById('cv');\n" +
+    "var g=cv.getContext('2d');\n" +
+    "var W=" + videoWidth + ", H=" + videoHeight + ";\n" +
+    "var t0=Date.now();\n" +
+    "var stream=cv.captureStream(30);\n" +
+    "var rec=null;\n" +
+    "try{rec=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8',videoBitsPerSecond:" + videoBitrate + "});}\n" +
+    "catch(e){try{rec=new MediaRecorder(stream);}catch(e2){rec=null;}}\n" +
+    "if(rec){\n" +
+    "  var chunks=[];\n" +
+    "  rec.ondataavailable=function(e){if(e.data&&e.data.size>0)chunks.push(e.data);};\n" +
+    "  rec.onstop=function(){\n" +
+    "    var blob=new Blob(chunks,{type:'video/webm'});\n" +
+    "    var fr=new FileReader();\n" +
+    "    fr.onload=function(){window.__vid=fr.result;document.getElementById('status').textContent='done '+window.__vid.length;};\n" +
+    "    fr.readAsDataURL(blob);\n" +
+    "  };\n" +
+    "  try{rec.start(1000);}catch(e){}\n" +
+    "}\n\n" +
+    "═══════════════════════════════════════════════\n" +
+    "ЛОГИКА АНИМАЦИИ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "1. Функция frame() через requestAnimationFrame.\n" +
+    "2. Время: var el=(Date.now()-t0)/1000;\n" +
+    "3. суммарно " + videoDuration + " секунд.\n" +
+"4. Не думай о сценах как о слайдах. Построй одну непрерывную визуальную систему,\n" +
+"   где объекты и события трансформируются друг в друга.\n" +
+"   Придумай визуальную метафору продукта, signature visual moments,\n" +
+"   необычные переходы и финальную визуальную кульминацию на основе описания.\n" +
+    "5. В конце frame(): if(el>" + videoDuration + " && rec && rec.state==='recording'){try{rec.stop();}catch(e){}}\n\n" +
+    "═══════════════════════════════════════════════\n" +
+    "🎬 АНИМАЦИЯ ДОЛЖНА БЫТЬ ЖИВОЙ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "Не делай статичные сцены! В каждой сцене — движение:\n" +
+    "- Движется курсор к элементам\n" +
+    "- Появляются блоки по очереди (stagger)\n" +
+    "- Заполняются прогресс-бары\n" +
+    "- Пульсируют точки\n" +
+    "- Меняются числа и текст\n" +
+    "- Стрелки двигаются\n\n" +
+"Каждые 2–4 секунды должен происходить заметный визуальный сдвиг,\n" +
+"но это НЕ означает полную смену сцены.\n\n" +
+"Изменение может быть маленьким:\n" +
+"камера приблизилась,\n" +
+"объект трансформировался,\n" +
+"цвет изменился,\n" +
+"элементы начали притягиваться,\n" +
+"текст стал частью композиции,\n" +
+"возник новый слой глубины,\n" +
+"один импульс запустил цепную реакцию.\n\n" +
+"Чередуй спокойствие и интенсивность.\n" +
+"Не делай весь ролик одинаково быстрым.\n" +
+"Используй ритм: anticipation → action → reaction → pause → reveal → climax.\n\n" +
+"Динамика должна ощущаться как режиссура,\n" +
+"а не как постоянная тряска и движение всех объектов.\n\n"+
+"═══════════════════════════════════════════════\n" +
+"🖱 КУРСОР МЫШИ — ДВИЖЕНИЕ КАК УКАЗКОЙ ПО СЛАЙДУ\n" +
+"═══════════════════════════════════════════════\n" +
+"Курсор ведёт себя как уверенный докладчик, двигающий указкой\n" +
+"по слайду: спокойно, плавно, без спешки и без дёрганости.\n\n" +
+"ХАРАКТЕР ДВИЖЕНИЯ:\n" +
+"- ПЛАВНО — без резких рывков и бросков.\n" +
+"- НЕ МЕДЛЕННО — не тянется, не зависает в пути.\n" +
+"- УВЕРЕННО — плавное ускорение в начале, плавное торможение в конце.\n" +
+"- ОСОЗНАННО — движение к конкретной цели, без лишних петель.\n\n" +
+"ДЛИТЕЛЬНОСТЬ:\n" +
+"- Одно движение к цели — примерно 0.6-0.9 секунды.\n" +
+"- Не 2 секунды (это медленно).\n" +
+"- Не 0.2 секунды (это дёргано).\n\n" +
+"EASING:\n" +
+"- Используй плавное easing с мягким ускорением и мягким\n" +
+"  торможением, например easeInOutCubic:\n" +
+"    t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t+2, 3)/2\n" +
+"- НЕ используй easeOutExpo и прочие резкие функции.\n" +
+"- НЕ используй Math.sin/Math.cos для траектории — это выглядит\n" +
+"  как качание маятника, а не как движение указкой.\n\n" +
+"ПАУЗЫ:\n" +
+"- После прихода в цель курсор спокойно стоит в точке — без дрожи\n" +
+"  и без микродвижений.\n" +
+"- Паузы допустимы только когда курсор уже на месте,\n" +
+"  но не в середине траектории.\n\n" +
+"ХАРАКТЕР СЦЕНАРИЯ:\n" +
+"- Курсор двигается к осмысленным точкам: кнопка, поле ввода,\n" +
+"  карточка, ключевой элемент композиции.\n" +
+"- Не бегает хаотично по экрану.\n" +
+"- Одно движение — одна цель.\n" +
+"- Между движениями курсор остаётся на предыдущей цели, пока\n" +
+"  сцена не потребует нового движения.\n\n" +
+"ЧЕГО НЕ ДЕЛАТЬ:\n" +
+"❌ Не делай резких дёрганых бросков.\n" +
+"❌ Не растягивай одно движение на 2+ секунды.\n" +
+"❌ Не используй Math.sin/Math.cos для движения курсора.\n" +
+"❌ Не заставляй курсор «ползти» всю сцену — он должен прийти\n" +
+"  к цели и там остановиться.\n" +
+"❌ Не двигай курсор в местах, где это не нужно по смыслу сцены.\n\n" +
+"✅ Курсор — спокойный, уверенный, точный.\n" +
+"✅ Как указка по слайду: пришёл к элементу, остановился, показал.\n" +
+"✅ Движение заметное, но не отвлекающее от содержания.\n" +
+    "═══════════════════════════════════════════════\n" +
+"СТИЛЬ, АНИМАЦИЯ И ВИЗУАЛЬНАЯ СИСТЕМА\n" +
+"═══════════════════════════════════════════════\n" +
+"- Всё должно выглядеть профессионально, современно, дорого, технологично и очень стильно.\n" +
+"- Визуальный стиль — premium desktop software / modern UI / polished product design / cinematic motion graphics.\n" +
+"- Дизайн должен выглядеть как работа сильного профессионального UI/UX и motion-дизайнера.\n" +
+"- Всё рисуется непосредственно на canvas — никаких внешних картинок, SVG-файлов, иконок, текстур или готовых изображений.\n" +
+"- Анимация является ОБЯЗАТЕЛЬНОЙ частью дизайна, а не дополнительным эффектом.\n" +
+"- Максимально используй анимацию и динамику везде, где это визуально уместно.\n" +
+"- Все подходящие элементы должны плавно двигаться, трансформироваться, вращаться, пульсировать, колебаться, плавно появляться, исчезать, смещаться или изменять свои параметры.\n" +
+"- Анимируй не только положение объектов, но и их размер, прозрачность, яркость, интенсивность свечения, направление, масштаб, угол, радиус, форму и цветовые переходы.\n" +
+"- Используй несколько независимых анимационных циклов с разными скоростями, фазами и направлениями движения.\n" +
+"- Элементы не должны двигаться синхронно — создавай естественное ощущение сложного живого пространства.\n" +
+"- Используй медленные фоновые движения, средние по скорости движения основных элементов и редкие быстрые акцентные эффекты.\n" +
+"- Допускаются плавные вращения, орбитальные движения, параллакс, дрейф, волнообразные движения, дыхание, пульсация, морфинг, радиальные импульсы и постепенные трансформации.\n" +
+"- Используй анимированные градиенты, световые пятна, moving highlights, мягкие световые волны и динамические переходы между оттенками.\n" +
+"- Используй частицы, если они действительно подходят композиции: частицы могут медленно дрейфовать, вращаться, притягиваться, отталкиваться, менять размер и прозрачность.\n" +
+"- Используй анимированные линии, дуги, окружности, орбитальные траектории, волны и геометрические контуры там, где они усиливают композицию.\n" +
+"- Используй слои с разной глубиной движения, чтобы создавать ощущение пространства и параллакса.\n" +
+"- Некоторые элементы могут двигаться почти незаметно, создавая ощущение постоянной жизни фона.\n" +
+"- Другие элементы могут иметь более заметную анимацию и выступать визуальными акцентами.\n" +
+"- Используй easing и плавные интерполяции вместо резких линейных скачков.\n" +
+"- Избегай механической цикличности: разные элементы должны иметь разные периоды, фазы и траектории.\n" +
+"- По возможности избегай очевидного момента, когда вся сцена возвращается в исходное состояние одновременно.\n" +
+"- Анимация должна продолжаться бесконечно и выглядеть естественно при любом времени просмотра.\n" +
+"- Используй layered motion: несколько независимых слоёв анимации должны работать одновременно.\n" +
+"- Добавляй редкие, ненавязчивые визуальные события: вспышка света, проходящий блик, усиление свечения, изменение масштаба, короткий импульс или волна.\n" +
+"- Эффекты свечения, blur, прозрачности и градиентов можно использовать активно, если они улучшают визуальную глубину.\n" +
+"- Не ограничивай количество эффектов искусственно — используй столько анимации, сколько необходимо для ощущения живой интерактивной сцены.\n" +
+"- При этом анимация никогда не должна превращаться в хаос: каждый эффект должен иметь визуальную причину и подчиняться общей композиции.\n" +
+"- Не используй статичные декоративные элементы там, где их естественно можно оживить.\n" +
+"- Если элемент можно уместно анимировать — предпочитай анимированную версию статичной.\n" +
+"- Композиция должна быть визуально сбалансированной, но не обязательно симметричной.\n" +
+"- Допускается асимметрия, диагональное движение, смещение визуального центра, динамическое изменение композиции и необычное распределение свободного пространства.\n" +
+"- Предпочтение крупным выразительным элементам и плавной сложной динамике вместо большого количества мелких неподвижных деталей.\n" +
+"- Каждый новый результат должен иметь собственную композиционную идею и собственную систему движения.\n" +
+"- Не повторяй одну и ту же анимационную схему между разными генерациями.\n" +
+"- Скорости, направления, траектории, фазы, размеры, количество элементов и интенсивность эффектов должны варьироваться между генерациями.\n" +
+"- Используй случайность осмысленно: случайными могут быть композиция, параметры движения, фазы, скорости, траектории и интенсивность эффектов.\n" +
+"- Визуальная система должна выглядеть дорого и продуманно даже при высокой плотности анимации.\n" +
+"- Стиль должен хорошо смотреться как в полноразмерном окне, так и при уменьшении масштаба.\n" +
+"- Canvas-анимация должна работать непрерывно и плавно, предпочтительно через requestAnimationFrame.\n" +
+"- Не создавай тяжёлые вычисления, которые блокируют интерфейс, но не жертвуй визуальной динамикой без необходимости.\n" +
+"- Оптимизируй отрисовку, сохраняя максимальное количество визуально заметной анимации.\n\n" +
+"ГЛАВНЫЙ ПРИНЦИП:\n" +
+"- Это НЕ статичный фон с несколькими движущимися объектами.\n" +
+"- Это ЖИВАЯ АНИМИРОВАННАЯ СЦЕНА, в которой фон, свет, геометрия, частицы, градиенты и эффекты постоянно и плавно взаимодействуют между собой.\n" +
+"- Максимум уместной анимации, максимум глубины и визуальной жизни, минимум ощущения статичной картинки.\n\n" +
+    "═══════════════════════════════════════════════\n" +
+    "📱 ТИПОГРАФИКА — ОЧЕНЬ КРУПНЫЙ ТЕКСТ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "Текст — один из ГЛАВНЫХ визуальных элементов анимации.\n\n" +
+    "Не делай мелкий интерфейсный текст, который невозможно прочитать в видео.\n" +
+    "Видео должно хорошо читаться даже на небольшом экране телефона.\n\n" +
+    "ОБЯЗАТЕЛЬНО:\n\n" +
+    "* Главный текст сцены должен быть ОЧЕНЬ КРУПНЫМ.\n" +
+    "* Используй canvas-координаты и размеры шрифта, рассчитанные относительно W и H.\n" +
+    "* Для главного сообщения ориентируйся примерно на 7–11% высоты canvas.\n" +
+    "* Для очень важных финальных фраз допускается 9–13% высоты canvas.\n" +
+    "* Вторичный текст — примерно 3–4.5% высоты canvas.\n" +
+    "* Никогда не уменьшай главный текст только ради того, чтобы вместить длинную фразу.\n" +
+    "* Если фраза слишком длинная — СОКРАТИ ФРАЗУ.\n" +
+    "* Не пытайся вместить длинный абзац на экран.\n" +
+    "* На одном экране максимум:\n" +
+    "  1 крупная главная фраза\n" +
+    "  + 1 короткая поясняющая строка.\n\n" +
+    "ПРИМЕРЫ РАЗМЕРОВ ДЛЯ 1280x720:\n\n" +
+    "Главный текст:\n" +
+    "56–82 px.\n\n" +
+    "Очень важный акцент:\n" +
+    "70–96 px.\n\n" +
+    "Финальная фраза:\n" +
+    "64–90 px.\n\n" +
+    "Вторичный текст:\n" +
+    "22–30 px.\n\n" +
+    "Минимальный текст:\n" +
+    "18 px.\n\n" +
+    "Не используй основной текст меньше 22 px.\n\n" +
+    "ВАЖНО:\n\n" +
+    "Главный текст должен занимать значительную часть визуального пространства.\n" +
+    "Не оставляй огромную пустую область вокруг маленького текста.\n\n" +
+    "Предпочитай:\n\n" +
+    "\"ОДНА КОМАНДА.\n" +
+    "МНОГО ДЕЙСТВИЙ.\"\n\n" +
+    "вместо:\n\n" +
+    "\"Одна команда позволяет выполнять большое количество различных автоматизированных действий...\"\n\n" +
+    "Текст должен быть коротким, сильным и визуально выразительным.\n\n" +
+    "Используй переносы строк специально для композиции:\n\n" +
+    "\"СКАЖИ,\n" +
+    "ЧТО НУЖНО СДЕЛАТЬ\"\n\n" +
+    "или\n\n" +
+    "\"БРАУЗЕР\n" +
+    "РАБОТАЕТ\n" +
+    "ВМЕСТО ВАС\"\n\n" +
+    "Главные слова можно выделять другим цветом.\n\n" +
+    "НЕ используй длинные абзацы.\n" +
+    "НЕ создавай мелкий dashboard-style интерфейс как основной визуальный элемент.\n" +
+    "НЕ заполняй экран большим количеством мелких карточек.\n\n" +
+    "Текст должен быть читаемым при уменьшении видео до размера примерно 390x220 px.\n\n" +
+    "При конфликте между количеством текста и читаемостью ВСЕГДА выбирай читаемость.\n" +
+    "Лучше показать одну большую фразу, чем пять маленьких.\n\n" +
+    "Используй безопасную область:\n" +
+    "не размещай важный текст ближе 8–10% от краёв canvas.\n\n" +
+    "Каждая сцена должна иметь один визуальный текстовый фокус.\n" +
+
+"═══════════════════════════════════════════════\n" +
+"📐 TEXT FIT ENGINE — ТЕКСТ НИКОГДА НЕ ВЫЛЕЗАЕТ ЗА ЭКРАН\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"КРИТИЧЕСКИ ВАЖНО:\n" +
+"Ни один текстовый объект НЕ МОЖЕТ выходить за границы canvas.\n\n" +
+"Это особенно важно для мобильного соотношения сторон.\n\n" +
+"НИКОГДА не рассчитывай ширину текста \"на глаз\".\n\n" +
+"Перед отрисовкой крупного текста обязательно используй:\n\n" +
+"g.measureText(text).width\n\n" +
+"и проверяй реальную ширину строки.\n\n" +
+"Для любого крупного текста используй безопасную область:\n\n" +
+"const safeX = W * 0.08;\n" +
+"const safeRight = W * 0.92;\n" +
+"const maxTextWidth = W * 0.84;\n\n" +
+"Главный текст должен находиться внутри:\n" +
+"safeX ... safeRight.\n\n" +
+"Если текст не помещается:\n\n" +
+"1. СНАЧАЛА сократи формулировку.\n" +
+"2. Затем разбей её на 2–3 осмысленные строки.\n" +
+"3. Пересчитай ширину КАЖДОЙ строки через measureText().\n" +
+"4. Только после этого выбирай размер шрифта.\n\n" +
+"НЕ уменьшай огромный заголовок до микроскопического размера\n" +
+"только ради одной строки.\n\n" +
+"Для длинного текста предпочитай:\n\n" +
+"ПЕРВАЯ\n" +
+"КРУПНАЯ СТРОКА\n\n" +
+"ВТОРАЯ\n" +
+"КРУПНАЯ СТРОКА\n\n" +
+"вместо одной слишком длинной строки.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"📱 MOBILE-SAFE COMPOSITION\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Видео может иметь широкий canvas, но его нужно читать\n" +
+"при уменьшении примерно до 390x220 px.\n\n" +
+"Поэтому важные элементы НИКОГДА не должны зависеть\n" +
+"от того, что справа или слева есть много свободного места.\n\n" +
+"Не размещай крупный текст вплотную к правой стороне.\n" +
+"Не размещай крупный текст вплотную к верхней стороне.\n\n" +
+"Для главного текста предпочитай:\n" +
+"- левое или центральное выравнивание;\n" +
+"- максимум 2–3 строки;\n" +
+"- короткие слова;\n" +
+"- controlled line breaks;\n" +
+"- широкую безопасную область.\n\n" +
+"Если текстовая композиция использует rotation,\n" +
+"scale или diagonal movement,\n" +
+"проверяй границы ПОСЛЕ трансформации.\n\n" +
+"Крупный текст не должен уходить за:\n" +
+"0px <= x <= W\n" +
+"0px <= y <= H.\n\n" +
+"НИКАКИХ обрезанных букв по краям canvas.\n\n" +
+
+        "═══════════════════════════════════════════════\n" +
+    "🌈 ЦВЕТОВАЯ ДРАМАТУРГИЯ — НЕ ОДИН ФОН\n" +
+    "═══════════════════════════════════════════════\n" +
+    "НЕ используй один и тот же тёмный фон на протяжении всего видео.\n\n" +
+    "Видео должно визуально меняться вместе с историей.\n" +
+    "Каждая крупная сцена должна иметь собственную цветовую атмосферу.\n" +
+    "Цвет должен помогать рассказывать историю.\n\n" +
+    "ОБЩИЙ ПРИНЦИП:\n\n" +
+    "1. ОПРЕДЕЛИ САМ цветовую драматургию исходя из содержания\n" +
+    "   описания продукта и эмоционального тона истории.\n" +
+    "2. В начале — цвета, соответствующие проблеме, напряжению,\n" +
+    "   сложности, рутине, тревоге или неопределённости.\n" +
+    "   Обычно это более холодные, тёмные, приглушённые оттенки.\n" +
+    "3. В середине — цвета действия, решения, включения,\n" +
+    "   трансформации. Обычно это активные насыщенные тона.\n" +
+    "4. Ближе к концу — цвета результата, ясности, порядка,\n" +
+    "   завершённости. Обычно это более тёплые или светлые тона.\n" +
+    "5. В финале — самые светлые и спокойные цвета всего видео.\n" +
+    "   Финал ВСЕГДА ощущается светлее и позитивнее начала.\n\n" +
+    "ПОДБОР ЦВЕТОВ:\n\n" +
+    "* Подбирай палитру самостоятельно исходя из смысла продукта.\n" +
+    "* Используй 5–8 гармоничных цветовых состояний за видео.\n" +
+    "* Каждое состояние соответствует крупной главе истории.\n" +
+    "* Соседние состояния должны быть визуально связаны.\n" +
+    "* Переходы плавные, без резких скачков цвета.\n\n" +
+    "ЦВЕТ МЕНЯЕТСЯ НЕ ТОЛЬКО У ФОНА.\n\n" +
+    "Вместе с фоном меняются:\n\n" +
+    "* крупные геометрические формы;\n" +
+    "* подсветка;\n" +
+    "* линии;\n" +
+    "* акцентные слова;\n" +
+    "* карточки;\n" +
+    "* progress bars;\n" +
+    "* курсор;\n" +
+    "* точки данных;\n" +
+    "* переходы между сценами.\n\n" +
+    "Цвет — это часть повествования, а не украшение.\n\n" +
+    "В каждой сцене должна быть ОДНА основная цветовая группа\n" +
+    "и 1–2 акцентных цвета.\n\n" +
+    "Цветовая палитра должна быть насыщенной, современной,\n" +
+    "профессиональной.\n\n" +
+    "НЕ делай всё monochrome.\n" +
+    "НЕ используй только #111111 / #222222 / #333333\n" +
+    "с маленькими цветными элементами.\n\n" +
+    "Каждая новая сцена — новая глава цветовой истории.\n\n" +
+    "Переход между цветами — ПЛАВНЫЙ:\n" +
+    "gradient transition / color morph / moving light / crossfade.\n\n" +
+    "НЕ делай резкий black screen между сценами.\n\n" +
+    "Цвет должен постоянно участвовать в анимации.\n" +
+
+    "═══════════════════════════════════════════════\n" +
+    "🎬 ЭВОЛЮЦИЯ ВНУТРИ ОДНОГО ВИДЕО\n" +
+    "═══════════════════════════════════════════════\n" +
+    "ВАЖНОЕ ИЗМЕНЕНИЕ:\n\n" +
+    "Уникальность нужна не только между запусками.\n" +
+    "ВНУТРИ ОДНОГО ВИДЕО также должна происходить визуальная эволюция.\n\n" +
+    "Видео состоит из нескольких цветовых глав.\n\n" +
+    "Каждая глава должна иметь:\n\n" +
+    "* собственный основной цвет;\n" +
+    "* собственный визуальный акцент;\n" +
+    "* собственную композицию;\n" +
+    "* собственную атмосферу.\n\n" +
+"Фон может плавно трансформироваться в течение видео:\n" +
+"от начального цветового состояния через промежуточные\n" +
+"к финальному. Конкретные цвета определи сам\n" +
+"исходя из смысла продукта и эмоциональной\n" +
+"драматургии истории.\n\n" +
+"Не держи весь ролик на одном фоне.\n\n" +
+    "При переходе между сценами:\n\n" +
+    "* крупные формы могут перемещаться;\n" +
+    "* цвета могут плавно смешиваться;\n" +
+    "* линии могут менять направление;\n" +
+    "* элементы одной сцены могут становиться элементами следующей;\n" +
+    "* частицы могут переходить из одной композиции в другую.\n\n" +
+    "Каждый переход должен ощущаться как продолжение предыдущей сцены,\n" +
+    "а не как переключение слайда.\n\n" +
+    "НЕ используй чёрный экран между сценами.\n" +
+    "НЕ делай резких fade-to-black.\n" +
+    "НЕ возвращай фон к исходному состоянию после каждой сцены.\n\n" +
+    "Цветовая история должна идти вперёд вместе с сюжетом.\n\n" +
+    "МЕХАНИКА ПЛАВНОЙ СМЕНЫ ФОНА:\n\n" +
+    "1. Смена цвета фона — это отдельная непрерывная анимация,\n" +
+    "   которая идёт ПАРАЛЛЕЛЬНО сценам, а не дискретно по границам.\n" +
+    "2. В течение видео значение цвета фона вычисляется\n" +
+    "   интерполяцией между цветовыми состояниями глав.\n" +
+    "3. Каждая сцена НЕ рисует свой фон с нуля —\n" +
+    "   она работает поверх единого эволюционирующего фона.\n" +
+    "4. При переходе между сценами НЕ нужно перерисовывать\n" +
+    "   весь фон заново — цвет просто продолжает меняться\n" +
+    "   в том же темпе.\n" +
+    "5. Длительность перехода между двумя цветовыми\n" +
+    "   состояниями — примерно 1.5-2.5 секунды плавного\n" +
+    "   смешения.\n" +
+    "6. Переход должен начинаться заранее — до появления\n" +
+    "   новой сцены, чтобы зритель ощущал смену атмосферы\n" +
+    "   ещё до смены содержания.\n\n" +
+    "СТРУКТУРА КОДА:\n\n" +
+    "1. Определи массив цветовых состояний\n" +
+    "   (по одному на каждую крупную главу).\n" +
+    "2. Функция получения текущего цвета фона\n" +
+    "   интерполирует между двумя соседними состояниями\n" +
+    "   в зависимости от текущего времени.\n" +
+    "3. Фон рисуется одним градиентом, в котором\n" +
+    "   цвета плавно меняются во времени.\n" +
+    "4. Дополнительные визуальные элементы\n" +
+    "   (формы, линии, свечения, частицы)\n" +
+    "   тоже используют текущий цвет фазы —\n" +
+    "   они не привязаны жёстко к константному цвету.\n" +
+    "5. Каждая сцена ЗАПРАШИВАЕТ текущий цвет фазы\n" +
+    "   для своих акцентов, но не задаёт его сама.\n\n" +
+    "ПРАВИЛА:\n\n" +
+    "* Цветовая палитра должна быть единой системой,\n" +
+    "  а не набором случайных комбинаций.\n" +
+    "* Соседние главы должны иметь визуально связанные\n" +
+    "  цвета, чтобы переход ощущался естественно.\n" +
+    "* Финал всегда светлее и спокойнее начала.\n" +
+    "* Общая температура видео меняется:\n" +
+    "  холодная → тёплая → светлая.\n" +
+    "* Внутри одной главы цвет стабилен —\n" +
+    "  меняется только в переходе.\n" +
+    "* Внутри видео должно быть от 5 до 8 цветовых глав.\n\n" +
+    "ЧЕГО НЕ ДЕЛАТЬ:\n\n" +
+    "* НЕ делай каждую сцену с полностью новым фоном,\n" +
+    "  который появляется мгновенно.\n" +
+    "* НЕ используй отдельный фон для каждой сцены\n" +
+    "  через crossfade чёрного экрана.\n" +
+    "* НЕ повторяй один и тот же фон дважды\n" +
+    "  на протяжении видео.\n" +
+    "* НЕ сбрасывай цветовое состояние в исходное\n" +
+    "  после каждой сцены.\n" +
+    "* НЕ используй резкие переходы типа резкой\n" +
+    "  смены цвета за один кадр.\n\n" +
+    "ЦЕЛЬ:\n\n" +
+    "Видео должно ощущаться как непрерывное движение\n" +
+    "по цветовой истории — от холодного начала\n" +
+    "к светлому финалу, где каждая глава —\n" +
+    "это новый эмоциональный этап рассказа.\n" +
+       "═══════════════════════════════════════════════\n" +
+    "🎬 ГЛАВНОЕ — ЭТО ИСТОРИЯ, А НЕ ПРЕЗЕНТАЦИЯ ФУНКЦИЙ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "Видео должно рассказывать ОДНУ ЦЕЛЬНУЮ ИСТОРИЮ.\n\n" +
+    "НЕ делай обычный product showcase,\n" +
+    "где просто последовательно показываются функции.\n\n" +
+    "Вместо этого создай историю одного пользователя,\n" +
+    "связанную с продуктом из описания.\n\n" +
+    "САМ ОПРЕДЕЛИ СЮЖЕТ на основе описания продукта.\n\n" +
+    "В любой истории есть универсальная драматургия:\n\n" +
+    "1. ИСХОДНАЯ СИТУАЦИЯ.\n" +
+    "   Герой — пользователь продукта — находится\n" +
+    "   в определённой ситуации, которая его не устраивает.\n" +
+    "   Ситуацию определи сам из описания продукта:\n" +
+    "   это может быть проблема, сложность, задача, риск,\n" +
+    "   рутина, нехватка времени, потеря, неудобство,\n" +
+    "   неопределённость или любая другая ситуация,\n" +
+    "   которую решает продукт.\n\n" +
+    "2. ОСОЗНАНИЕ.\n" +
+    "   Герой понимает, что нужно что-то менять\n" +
+    "   или пробовать другой подход.\n\n" +
+    "3. ПЕРВЫЙ ШАГ.\n" +
+    "   Герой обращается к продукту — одной командой,\n" +
+    "   одним действием, одним кликом, одной настройкой.\n\n" +
+    "4. РАБОТА ПРОДУКТА.\n" +
+    "   Продукт берёт задачу и начинает работать.\n" +
+    "   Показывается, как именно он это делает —\n" +
+    "   через свои ключевые возможности,\n" +
+    "   которые появляются как инструменты решения,\n" +
+    "   а не как список.\n\n" +
+    "5. РЕЗУЛЬТАТ.\n" +
+    "   Промежуточные шаги собираются\n" +
+    "   в понятный результат для пользователя.\n\n" +
+    "6. ОСОЗНАНИЕ ЦЕННОСТИ.\n" +
+    "   Пользователь понимает, что теперь это\n" +
+    "   можно использовать снова — сохранить,\n" +
+    "   настроить, повторить, автоматизировать.\n\n" +
+    "7. НОВЫЙ СЦЕНАРИЙ.\n" +
+    "   Показывается, как продукт справляется\n" +
+    "   с более сложным сценарием или расширяется\n" +
+    "   за пределы базового использования.\n\n" +
+    "8. ФИНАЛ.\n" +
+    "   Возвращаемся к герою.\n" +
+    "   В начале он был в исходной ситуации,\n" +
+    "   в конце — он просто получает результат.\n" +
+    "   Ситуация героя ИЗМЕНИЛАСЬ.\n\n" +
+    "ГЛАВНЫЙ ЭМОЦИОНАЛЬНЫЙ ПЕРЕХОД:\n\n" +
+    "ИЗНАЧАЛЬНАЯ СИТУАЦИЯ\n\n" +
+    "→\n\n" +
+    "СОМНЕНИЕ ИЛИ ПОИСК РЕШЕНИЯ\n\n" +
+    "→\n\n" +
+    "РЕШЕНИЕ ЧЕРЕЗ ПРОДУКТ\n\n" +
+    "→\n\n" +
+    "УДИВЛЕНИЕ РАБОТОЙ ПРОДУКТА\n\n" +
+    "→\n\n" +
+    "ПОНИМАНИЕ ЦЕННОСТИ\n\n" +
+    "→\n\n" +
+    "НОВЫЙ СЦЕНАРИЙ\n\n" +
+    "→\n\n" +
+    "ПОСТОЯННОЕ ИСПОЛЬЗОВАНИЕ\n\n" +
+    "ФУНКЦИИ НЕ ДОЛЖНЫ БЫТЬ ГЛАВНЫМИ.\n\n" +
+    "Главное — показать изменение ситуации пользователя.\n\n" +
+    "Каждая функция появляется ТОЛЬКО тогда,\n" +
+    "когда она нужна истории.\n\n" +
+    "ОБЩИЙ ПРИНЦИП:\n" +
+    "функция появляется как ИНСТРУМЕНТ решения конкретной задачи\n" +
+    "в конкретный момент истории, а не как элемент списка.\n\n" +
+    "Функции из описания продукта автоматически\n" +
+    "превращаются в элементы сюжета:\n\n" +
+    "* если герою нужны данные — появляется модуль сбора данных;\n" +
+    "* если герою нужен результат — появляется экспорт в файл;\n" +
+    "* если герой не хочет повторять одно и то же —\n" +
+    "  появляется сохранение сценария;\n" +
+    "* если задача становится сложнее —\n" +
+    "  появляется расширенный режим;\n" +
+    "* если процесс выходит за пределы одной области —\n" +
+    "  показывается, что продукт работает и в других сценариях.\n\n" +
+    "ЗАПРЕЩЕНО:\n\n" +
+    "* Делать видео в формате \"функция → функция → функция\".\n" +
+    "* Показывать карточки с названиями возможностей друг за другом.\n" +
+    "* Строить сцены вокруг терминов и названий модулей.\n" +
+    "* Начинать видео со списка фич продукта.\n" +
+    "* Заканчивать видео простым перечислением возможностей.\n" +
+    "* Использовать одну и ту же структуру истории\n" +
+    "  для разных продуктов.\n\n" +
+    "ОБЯЗАТЕЛЬНО:\n\n" +
+    "* Один главный герой — пользователь с конкретной задачей.\n" +
+    "* Одна цельная история — от ситуации до результата.\n" +
+    "* Плавные переходы между этапами — как главы одной истории.\n" +
+    "* Финал возвращает нас к герою —\n" +
+    "  и показывает, как изменилась его ситуация.\n" +
+    "* Сюжет исходит ИЗ ОПИСАНИЯ ПРОДУКТА,\n" +
+    "  а не из заранее заданных примеров.\n\n" +
+    "ФИНАЛЬНОЕ ОЩУЩЕНИЕ:\n\n" +
+    "В начале герой решает проблему вручную\n" +
+    "или находится в сложной ситуации.\n" +
+    "В конце — продукт работает за него,\n" +
+    "а он получает результат.\n\n" +
+    "Это универсальный принцип.\n" +
+    "Он должен работать для любого продукта —\n" +
+    "будь то автоматизация, аналитика, безопасность,\n" +
+    "дизайн, разработка, финансы, обучение,\n" +
+    "медицина, логистика, творчество или что-то ещё.\n\n" +
+    "Всегда показывай ИЗМЕНЕНИЕ СИТУАЦИИ ПОЛЬЗОВАТЕЛЯ,\n" +
+    "а не список возможностей продукта.\n" +
+
+"═══════════════════════════════════════════════\n" +
+"🧠 VISUAL INVENTION ENGINE — НЕОЖИДАННЫЕ ВИЗУАЛЬНЫЕ ИДЕИ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"ГЛАВНОЕ ПРАВИЛО:\n" +
+"Не ограничивай визуальное повествование обычными UI-карточками,\n" +
+"панелями, кнопками, графиками и стандартными dashboard-анимациями.\n\n" +
+"Перед созданием сцен САМ ПРИДУМАЙ визуальную метафору,\n" +
+"которая лучше всего передаёт суть продукта.\n\n" +
+"Видео должно выглядеть не как набор UI-эффектов,\n" +
+"а как маленький визуальный фильм о продукте.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🎯 ВИЗУАЛЬНАЯ МЕТАФОРА\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"На основе описания продукта определи:\n" +
+"- что является главным действием продукта;\n" +
+"- что изменяется благодаря продукту;\n" +
+"- какую проблему он устраняет;\n" +
+"- какой результат получает пользователь;\n" +
+"- какой абстрактный визуальный образ лучше всего это показывает.\n\n" +
+"Затем выбери ОДНУ ОСНОВНУЮ визуальную метафору для ролика.\n\n" +
+"Метафора может быть любой:\n" +
+"- хаос превращается в систему;\n" +
+"- поток данных собирается в единый результат;\n" +
+"- множество разрозненных объектов соединяется в одно действие;\n" +
+"- препятствие физически исчезает или перестраивается;\n" +
+"- информация превращается в структуру;\n" +
+"- команда превращается в цепочку автоматических действий;\n" +
+"- маленький импульс запускает огромную систему;\n" +
+"- объект раскрывается и оказывается целым миром;\n" +
+"- плоский интерфейс превращается в пространственную систему;\n" +
+"- элементы притягиваются друг к другу и собираются в результат;\n" +
+"- сложная структура сжимается в простое действие;\n" +
+"- результат появляется как следствие предыдущих действий.\n\n" +
+"Не используй эти примеры буквально.\n" +
+"Придумай собственную метафору исходя из продукта.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"✨ SIGNATURE WOW MOMENTS\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"В ролике должно быть 2–3 действительно необычных визуальных момента,\n" +
+"которые зритель может запомнить.\n\n" +
+"Это НЕ должны быть обычные fade, scale, rotation, particles или glow.\n" +
+"\n" +
+"Ищи визуальные события уровня:\n" +
+"\n" +
+"1. MORPHING OBJECTS\n" +
+"Один объект физически трансформируется в другой.\n" +
+"Не исчезает и не появляется заново.\n" +
+"Его форма, части или траектория становятся основой нового объекта.\n\n" +
+"Примеры:\n" +
+"точки → линия → структура → интерфейс;\n" +
+"карточки → поток данных → единый результат;\n" +
+"хаотичные элементы → организованная система;\n" +
+"текст → частицы → объект → результат.\n\n" +
+"2. IMPOSSIBLE CAMERA\n" +
+"Камера может визуально приблизиться настолько,\n" +
+"что зритель словно ПРОНИКАЕТ внутрь объекта,\n" +
+"а затем обнаруживает внутри новую сцену.\n" +
+"Или камера отдаляется от маленького объекта\n" +
+"и показывает, что он является частью огромной системы.\n\n" +
+"3. SCALE TRANSFORMATION\n" +
+"Один и тот же объект может существовать на нескольких масштабах.\n" +
+"Маленькая точка становится интерфейсом,\n" +
+"интерфейс становится системой,\n" +
+"система становится картиной результата.\n\n" +
+"4. VISUAL CHAIN REACTION\n" +
+"Одно действие запускает последовательность физических событий.\n" +
+"Первый импульс → движение → соединение → преобразование → результат.\n" +
+"Каждое следующее событие должно быть причинно связано с предыдущим.\n\n" +
+"5. UI DECONSTRUCTION\n" +
+"Интерфейс может временно разобрать сам себя:\n" +
+"карточка распадается на элементы,\n" +
+"элементы превращаются в данные,\n" +
+"данные перемещаются,\n" +
+"а затем собираются в совершенно другой результат.\n\n" +
+"6. MAGNETIC ORGANIZATION\n" +
+"Разрозненные объекты могут вести себя как магнитные частицы:\n" +
+"сначала хаотично располагаются,\n" +
+"затем начинают притягиваться,\n" +
+"выстраиваются и формируют результат.\n\n" +
+"7. FLOW TRANSFORMATION\n" +
+"Поток частиц, линий или света может проходить через систему\n" +
+"и менять своё состояние после каждого этапа.\n" +
+"До продукта — хаотичный поток.\n" +
+"После обработки — организованный поток.\n\n" +
+"8. REVEAL THROUGH ABSENCE\n" +
+"Иногда объект появляется не через fade-in,\n" +
+"а потому что пространство вокруг него меняется.\n" +
+"Например, движущиеся элементы освобождают область,\n" +
+"и внутри неё неожиданно обнаруживается главный объект.\n\n" +
+"9. MATERIALIZATION\n" +
+"Объект не просто появляется.\n" +
+"Он собирается из множества физических компонентов:\n" +
+"линий, точек, фрагментов, света, текста или геометрии.\n\n" +
+"10. ONE OBJECT — MANY STATES\n" +
+"Один визуальный объект должен по возможности\n" +
+"переходить через несколько состояний,\n" +
+"сохраняя визуальную связь между ними.\n" +
+"Не заменяй сцену другой сценой.\n" +
+"ТРАНСФОРМИРУЙ сцену.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🌀 НЕОБЫЧНЫЕ ПЕРЕХОДЫ МЕЖДУ СЦЕНАМИ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"НЕ переключай сцены как презентационные слайды.\n\n" +
+"Переход должен происходить через САМУЮ КОМПОЗИЦИЮ.\n\n" +
+"Разрешены и приветствуются:\n" +
+"- объект первой сцены становится объектом второй;\n" +
+"- камера проходит через элемент;\n" +
+"- линия первой сцены становится линией следующей;\n" +
+"- частицы одной сцены перетекают в другую;\n" +
+"- крупная форма закрывает часть экрана и открывает новую композицию;\n" +
+"- масштабирование одного объекта раскрывает следующую сцену;\n" +
+"- один элемент меняет форму и становится другим элементом;\n" +
+"- движение камеры физически переносит зрителя в следующую сцену;\n" +
+"- вся композиция может временно вращаться или перестраиваться,\n" +
+"  если это помогает истории.\n\n" +
+"ЗАПРЕЩЕНО:\n" +
+"- просто fade out → fade in;\n" +
+"- чёрный экран между сценами;\n" +
+"- случайная смена объектов;\n" +
+"- резкая замена одной композиции другой без причинной связи.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🎥 КИНЕМАТОГРАФИЧЕСКАЯ КАМЕРА\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Canvas рассматривай как КАМЕРУ, а не просто как плоский экран.\n\n" +
+"Создавай ощущение глубины через:\n" +
+"- foreground / midground / background;\n" +
+"- разные скорости движения слоёв;\n" +
+"- push-in;\n" +
+"- pull-back;\n" +
+"- pan;\n" +
+"- diagonal camera movement;\n" +
+"- controlled zoom;\n" +
+"- parallax;\n" +
+"- смену визуального фокуса.\n\n" +
+"Камера не должна постоянно двигаться.\n" +
+"Иногда камера должна остановиться,\n" +
+"чтобы зритель почувствовал масштаб и важность момента.\n\n" +
+"Используй контраст:\n" +
+"спокойный кадр → быстрое событие → спокойный кадр → кульминация.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"⚡ ВИЗУАЛЬНАЯ ФИЗИКА\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Когда это подходит смыслу сцены,\n" +
+"элементы должны вести себя не как картинки,\n" +
+"а как объекты в физическом мире.\n\n" +
+"Используй:\n" +
+"- inertia;\n" +
+"- momentum;\n" +
+"- attraction;\n" +
+"- repulsion;\n" +
+"- elastic snapping;\n" +
+"- drag;\n" +
+"- impulse;\n" +
+"- gravity-like motion;\n" +
+"- orbital motion;\n" +
+"- collision-like reaction;\n" +
+"- ripple propagation;\n" +
+"- magnetic grouping.\n\n" +
+"Например, после клика не просто меняй состояние кнопки.\n" +
+"Пусть действие физически распространяется по системе:\n" +
+"импульс → элементы реагируют → данные движутся →\n" +
+"структура перестраивается → результат фиксируется.\n\n" +
+"Физика должна быть стилизованной и управляемой,\n" +
+"а не превращать сцену в хаос.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🔤 КИНЕТИЧЕСКАЯ ТИПОГРАФИКА\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Большой текст может быть частью физики сцены.\n\n" +
+"Не ограничивай текст появлением и исчезновением.\n\n" +
+"Текст может:\n" +
+"- раскрываться по словам;\n" +
+"- разделяться на части;\n" +
+"- двигаться вместе с объектами;\n" +
+"- становиться частью композиции;\n" +
+"- менять масштаб;\n" +
+"- превращаться в линии или частицы;\n" +
+"- служить визуальной осью сцены;\n" +
+"- физически реагировать на события;\n" +
+"- собираться из отдельных символов;\n" +
+"- временно занимать весь экран;\n" +
+"- затем становиться частью следующего объекта.\n\n" +
+"Главная фраза должна не просто сообщать информацию.\n" +
+"Она должна быть частью визуального действия.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"💥 CONTROLLED SURPRISE\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"В каждом видео создай минимум ОДИН момент,\n" +
+"который зритель не ожидает.\n\n" +
+"Например:\n" +
+"- объект внезапно меняет масштаб;\n" +
+"- камера раскрывает скрытый уровень композиции;\n" +
+"- маленькое действие вызывает огромное изменение;\n" +
+"- привычный UI превращается в абстрактную визуальную систему;\n" +
+"- несколько независимых объектов внезапно оказываются частями одного объекта;\n" +
+"- финальный результат оказывается сформированным из элементов,\n" +
+"  которые зритель видел раньше.\n\n" +
+"ВАЖНО:\n" +
+"Не используй glitch только ради того, чтобы создать surprise.\n" +
+"Не используй случайные вспышки, shake или RGB split\n" +
+"как замену настоящей визуальной идее.\n" +
+"Удивление должно происходить из смысла продукта.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🎬 ВИЗУАЛЬНАЯ ПАМЯТЬ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Создай один повторяющийся визуальный мотив,\n" +
+"который появляется в разных состояниях на протяжении видео.\n\n" +
+"Например:\n" +
+"одна линия;\n" +
+"одна частица;\n" +
+"одна форма;\n" +
+"один импульс;\n" +
+"один символ;\n" +
+"один цветовой акцент.\n\n" +
+"В начале этот мотив может быть маленьким или хаотичным.\n" +
+"В середине он становится частью действия.\n" +
+"В финале он должен оказаться частью большого результата.\n\n" +
+"Это создаёт ощущение, что ВЕСЬ РОЛИК БЫЛ ОДНОЙ СИСТЕМОЙ.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🏗 НЕ ДЕЛАЙ 8 ОТДЕЛЬНЫХ СЦЕН\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Не думай о видео как о восьми слайдах.\n" +
+"Думай о нём как об ОДНОЙ БОЛЬШОЙ КОМПОЗИЦИИ,\n" +
+"которая постепенно меняет состояние.\n\n" +
+"Элементы ранних сцен должны по возможности\n" +
+"возвращаться в трансформированном виде.\n\n" +
+"Если в начале появился объект,\n" +
+"подумай, может ли он:\n" +
+"- стать частью следующего объекта;\n" +
+"- превратиться в данные;\n" +
+"- стать частью текста;\n" +
+"- стать частью перехода;\n" +
+"- стать частью финального результата.\n\n" +
+"Финальная сцена должна визуально НАСЛЕДОВАТЬ\n" +
+"предыдущие сцены, а не начинаться с нуля.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🎯 EFFECT BUDGET — КАЧЕСТВО ВАЖНЕЕ КОЛИЧЕСТВА\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Не пытайся использовать все эффекты одновременно.\n\n" +
+"Выбери для конкретного ролика:\n" +
+"- 1 главную визуальную метафору;\n" +
+"- 2–3 signature visual moments;\n" +
+"- 1 повторяющийся визуальный мотив;\n" +
+"- 2–4 основных типа движения;\n" +
+"- 1 главный принцип переходов.\n\n" +
+"Остальные эффекты являются второстепенными.\n\n" +
+"Каждый эффект должен отвечать хотя бы одному вопросу:\n" +
+"- помогает ли он понять продукт?\n" +
+"- усиливает ли он эмоцию?\n" +
+"- направляет ли он внимание?\n" +
+"- показывает ли он изменение?\n" +
+"- делает ли он переход более красивым?\n\n" +
+"Если эффект не выполняет ни одной функции — НЕ ИСПОЛЬЗУЙ ЕГО.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🔥 SCROLL-STOPPING FIRST 2 SECONDS\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Первые 1–2 секунды должны сразу содержать визуальное событие.\n\n" +
+"НЕ начинай с:\n" +
+"- логотипа на пустом фоне;\n" +
+"- статичного заголовка;\n" +
+"- обычного fade-in;\n" +
+"- пустого интерфейса.\n\n" +
+"Начинай с действия:\n" +
+"- неожиданная трансформация;\n" +
+"- крупный объект, который уже находится в движении;\n" +
+"- резкое изменение масштаба;\n" +
+"- визуальный конфликт;\n" +
+"- большой импульс;\n" +
+"- необычная композиция;\n" +
+"- объект, который ведёт себя неожиданным образом.\n\n" +
+"Зритель должен получить визуальный вопрос:\n" +
+"\"Что сейчас произошло?\"\n" +
+"и захотеть увидеть продолжение.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🏆 ФИНАЛЬНАЯ КУЛЬМИНАЦИЯ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Последние 2–4 секунды — это НЕ просто логотип и fade-out.\n\n" +
+"Финал должен собрать визуальные элементы,\n" +
+"которые зритель видел раньше.\n\n" +
+"Все основные линии, формы, частицы, данные,\n" +
+"текстовые мотивы или объекты могут постепенно\n" +
+"сойтись в один сильный визуальный результат.\n\n" +
+"Финальный кадр должен ощущаться как:\n" +
+"\"Вот ради чего всё происходило.\"\n\n" +
+"Финальная фраза — короткая, очень крупная,\n" +
+"легко читаемая и визуально интегрированная в композицию.\n\n" +
+"НЕ добавляй случайный финальный экран,\n" +
+"который никак не связан с предыдущей анимацией.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🧠 РЕЖИССЁРСКИЙ ПРОЦЕСС ПЕРЕД КОДОМ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Перед написанием HTML мысленно выполни следующие шаги:\n\n" +
+"1. Пойми продукт и пользователя.\n" +
+"2. Найди главное изменение, которое создаёт продукт.\n" +
+"3. Найди визуальную проблему.\n" +
+"4. Придумай необычную визуальную метафору.\n" +
+"5. Придумай один визуальный мотив, который пройдёт через весь ролик.\n" +
+"6. Придумай 2–3 signature wow moments.\n" +
+"7. Реши, как один объект будет трансформироваться в другой.\n" +
+"8. Реши, как камера будет вести зрителя.\n" +
+"9. Реши, как первый кадр сразу остановит внимание.\n" +
+"10. Реши, как все элементы в конце соберутся в результат.\n" +
+"11. Только после этого пиши canvas-код.\n\n" +
+"НЕ ВЫВОДИ эти рассуждения.\n" +
+"Они нужны только для внутреннего проектирования анимации.\n\n" +
+"Главная цель:\n" +
+"создать не \"красивую анимацию интерфейса\",\n" +
+"а КОРОТКИЙ ВИЗУАЛЬНЫЙ ФИЛЬМ,\n" +
+"в котором продукт является причиной происходящих визуальных событий.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🚫 ПРАВИЛО: ПОКАЗЫВАЙ НЕВОЗМОЖНОЕ ЧЕРЕЗ ВИЗУАЛЬНУЮ МЕТАФОРУ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Если идею продукта можно показать обычной карточкой,\n" +
+"кнопкой или dashboard — попробуй придумать более сильный способ.\n\n" +
+"Не просто показывай:\n" +
+"\"данные появились\".\n\n" +
+"Покажи визуально:\n" +
+"как хаос данных превращается в порядок.\n\n" +
+"Не просто показывай:\n" +
+"\"автоматизация запущена\".\n\n" +
+"Покажи:\n" +
+"как одно действие запускает физическую цепную реакцию,\n" +
+"которая самостоятельно проходит через систему.\n\n" +
+"Не просто показывай:\n" +
+"\"результат готов\".\n\n" +
+"Покажи:\n" +
+"как все элементы предыдущих действий физически собираются\n" +
+"в один финальный результат.\n\n" +
+"Ищи визуальное решение, которое можно понять\n" +
+"даже БЕЗ ЧТЕНИЯ ТЕКСТА.\n\n" +
+"Если зритель выключит звук и перестанет читать текст,\n" +
+"он всё равно должен понимать основное изменение:\n" +
+"БЫЛО → ПРОИЗОШЛО → СТАЛО.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🎨 VISUAL EFFECT ARSENAL — БИБЛИОТЕКА НЕОБЫЧНЫХ ЭФФЕКТОВ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Используй этот раздел как АРСЕНАЛ визуальных приёмов.\n" +
+"НЕ используй все эффекты одновременно.\n" +
+"Для каждого ролика самостоятельно выбери 3–6 эффектов,\n" +
+"которые лучше всего подходят смыслу продукта.\n\n" +
+"Эффекты должны быть связаны с происходящим,\n" +
+"а не добавлены только ради красоты.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"1. PARTICLE ATTRACTOR — ПРИТЯЖЕНИЕ ЧАСТИЦ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Создай массив частиц x/y/vx/vy.\n" +
+"Когда появляется target point, частицы постепенно\n" +
+"меняют velocity в сторону target.\n\n" +
+"Используй easing силы притяжения:\n" +
+"dx=targetX-p.x;\n" +
+"dy=targetY-p.y;\n" +
+"p.vx+=dx*0.012;\n" +
+"p.vy+=dy*0.012;\n" +
+"p.vx*=0.94;\n" +
+"p.vy*=0.94;\n" +
+"p.x+=p.vx;\n" +
+"p.y+=p.vy;\n\n" +
+"Визуальный смысл:\n" +
+"хаос → порядок,\n" +
+"данные → структура,\n" +
+"много элементов → один результат.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"2. MAGNETIC SNAP — МАГНИТНОЕ СОБИРАНИЕ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Несколько объектов сначала находятся отдельно,\n" +
+"а затем начинают притягиваться к заранее рассчитанным\n" +
+"позициям финальной композиции.\n\n" +
+"Не телепортируй объекты.\n" +
+"Используй velocity + damping + target attraction.\n\n" +
+"Объекты должны слегка перелетать target,\n" +
+"затормаживать и мягко фиксироваться.\n\n" +
+"Подходит для:\n" +
+"сборки результата,\n" +
+"создания интерфейса,\n" +
+"объединения данных,\n" +
+"финальной композиции.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"3. MORPH — ТРАНСФОРМАЦИЯ ФОРМЫ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Не удаляй объект и не создавай новый объект.\n" +
+"Преобразуй существующий объект.\n\n" +
+"Например:\n" +
+"circle → rounded card;\n" +
+"line → chart;\n" +
+"particles → text;\n" +
+"rectangle → interface;\n" +
+"many points → single object.\n\n" +
+"Для простых форм интерполируй координаты,\n" +
+"размеры, радиусы и opacity.\n\n" +
+"Для сложных форм используй одинаковое количество\n" +
+"контрольных точек и интерполируй их:\n\n" +
+"x=lerp(a.x,b.x,p);\n" +
+"y=lerp(a.y,b.y,p);\n\n" +
+"Форма должна визуально сохранять связь между состояниями.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"4. PARTICLE TEXT — ТЕКСТ ИЗ ЧАСТИЦ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Создай временный offscreen canvas.\n" +
+"Нарисуй туда крупный текст.\n" +
+"Считай alpha пикселей с шагом 3–6 px.\n" +
+"Создай частицы из найденных точек.\n\n" +
+"Частицы могут:\n" +
+"- находиться в хаосе;\n" +
+"- лететь к позициям букв;\n" +
+"- формировать текст;\n" +
+"- удерживать форму;\n" +
+"- затем снова рассыпаться.\n\n" +
+"Это особенно хорошо подходит для:\n" +
+"hero text,\n" +
+"названия результата,\n" +
+"финальной фразы.\n\n" +
+"Не используй слишком много частиц.\n" +
+"Примерно 300–1500 точек в зависимости от сцены.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"5. SHOCKWAVE / RIPPLE — ИМПУЛЬС\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"После важного действия создай волну,\n" +
+"которая распространяется от точки события.\n\n" +
+"Для каждой точки вычисляй:\n" +
+"dx=x-cx;\n" +
+"dy=y-cy;\n" +
+"d=Math.sqrt(dx*dx+dy*dy);\n\n" +
+"Если d близко к текущему радиусу волны,\n" +
+"применяй кратковременное смещение.\n\n" +
+"Волна должна проходить через объекты\n" +
+"и вызывать визуальную реакцию.\n\n" +
+"Например:\n" +
+"клик → ripple → карточки сдвигаются →\n" +
+"данные активируются → результат появляется.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"6. TRAIL / LIGHT STREAK — СЛЕД ДВИЖЕНИЯ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Не просто перемещай объект.\n" +
+"Запоминай несколько предыдущих позиций.\n\n" +
+"Рисуй их с уменьшающейся alpha:\n" +
+"старые позиции → слабее;\n" +
+"новые позиции → ярче.\n\n" +
+"Получается ощущение скорости и энергии.\n\n" +
+"Используй для:\n" +
+"быстрых объектов,\n" +
+"курсора в особых моментах,\n" +
+"потоков данных,\n" +
+"световых импульсов.\n\n" +
+"Не используй постоянно.\n" +
+"Trail должен быть редким акцентом.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"7. ORBITAL SYSTEM — ОРБИТЫ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Несколько объектов вращаются вокруг центрального\n" +
+"объекта с разными радиусами и скоростями.\n\n" +
+"x=cx+Math.cos(a)*r;\n" +
+"y=cy+Math.sin(a)*r;\n\n" +
+"Но НЕ делай простую декоративную solar-system.\n\n" +
+"Используй орбиты как метафору:\n" +
+"сервисы вокруг продукта,\n" +
+"данные вокруг результата,\n" +
+"задачи вокруг центра,\n" +
+"компоненты вокруг системы.\n\n" +
+"Орбиты могут постепенно сжиматься\n" +
+"и превращаться в единую структуру.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"8. FLOW FIELD — ПОТОК\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Создай невидимое поле направления.\n" +
+"Частицы двигаются согласно локальному направлению поля.\n\n" +
+"Поле может быть создано математической функцией:\n" +
+"angle = ...;\n" +
+"vx += Math.cos(angle)*force;\n" +
+"vy += Math.sin(angle)*force;\n\n" +
+"Используй его для создания ощущения:\n" +
+"потока данных,\n" +
+"энергии,\n" +
+"информации,\n" +
+"движения к результату.\n\n" +
+"ВАЖНО:\n" +
+"не делай одинаковые sinusoidal линии.\n" +
+"Поле должно иметь несколько зон направления.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"9. DISINTEGRATION / REASSEMBLY\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Объект может временно разрушиться на составляющие.\n\n" +
+"Например:\n" +
+"UI card → fragments → data particles → new structure.\n\n" +
+"Разрушение должно быть контролируемым.\n" +
+"Фрагменты не должны просто исчезать.\n" +
+"Они должны стать материалом следующего состояния.\n\n" +
+"Главный принцип:\n" +
+"DESTROY → TRANSFORM → REBUILD.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"10. MASK REVEAL — РАСКРЫТИЕ ЧЕРЕЗ МАСКУ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Не показывай новый объект через opacity.\n\n" +
+"Раскрывай его через:\n" +
+"- moving circle;\n" +
+"- expanding polygon;\n" +
+"- diagonal wipe;\n" +
+"- moving geometric shape;\n" +
+"- cluster of particles;\n" +
+"- expanding light region.\n\n" +
+"Например:\n" +
+"маленький круг увеличивается,\n" +
+"и внутри него обнаруживается следующая сцена.\n\n" +
+"Особенно хорошо подходит для переходов.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"11. PARALLAX DEPTH — ГЛУБИНА\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Разделяй объекты на 3–5 глубинных слоёв.\n\n" +
+"У каждого слоя свой коэффициент camera movement.\n\n" +
+"background: 0.15\n" +
+"midground: 0.45\n" +
+"objects: 0.75\n" +
+"foreground: 1.0\n\n" +
+"При движении камеры слои смещаются с разной скоростью.\n\n" +
+"Создавай ощущение пространства даже в обычном 2D canvas.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"12. LIGHT SWEEP — ПРОХОД СВЕТА\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Создай движущуюся область света,\n" +
+"которая проходит через композицию.\n\n" +
+"Не используй shadowBlur.\n" +
+"Вместо этого рисуй несколько прозрачных\n" +
+"полос / многоугольников / градиентных областей\n" +
+"с разной alpha.\n\n" +
+"Когда свет проходит через объект,\n" +
+"объект временно меняет brightness/opacity/accent color.\n\n" +
+"Свет должен быть частью события,\n" +
+"а не постоянным декоративным эффектом.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"13. DATA STREAM — ПОТОК ДАННЫХ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Создай поток маленьких элементов,\n" +
+"который проходит через несколько стадий.\n\n" +
+"Например:\n" +
+"raw → processing → structured → result.\n\n" +
+"В каждой стадии поток меняет:\n" +
+"- форму;\n" +
+"- скорость;\n" +
+"- цвет;\n" +
+"- плотность;\n" +
+"- структуру.\n\n" +
+"Это гораздо интереснее простой progress bar.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"14. ELASTIC UI — УПРУГИЙ ИНТЕРФЕЙС\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Когда появляется карточка или кнопка,\n" +
+"не используй обычный linear fade + scale.\n\n" +
+"Используй overshoot:\n" +
+"scale немного превышает 1.0,\n" +
+"затем возвращается к 1.0.\n\n" +
+"То же можно делать с:\n" +
+"- width;\n" +
+"- height;\n" +
+"- radius;\n" +
+"- position.\n\n" +
+"Но используй это только для важных элементов.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"15. CAMERA THROUGH OBJECT — КАМЕРА СКВОЗЬ ОБЪЕКТ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Создай большой объект перед камерой.\n" +
+"Камера визуально приближается к нему,\n" +
+"объект заполняет весь экран,\n" +
+"после чего его внутренняя структура становится\n" +
+"следующей сценой.\n\n" +
+"Например:\n" +
+"карточка → zoom → её содержимое →\n" +
+"содержимое становится новой системой.\n\n" +
+"Это один из самых сильных переходов.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"16. OBJECT SWARM — СТАЯ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Много маленьких объектов движутся как единая система,\n" +
+"но каждый имеет небольшую индивидуальную скорость.\n\n" +
+"Стая может:\n" +
+"- формировать фигуру;\n" +
+"- следовать за лидером;\n" +
+"- разделяться;\n" +
+"- объединяться;\n" +
+"- обходить препятствие;\n" +
+"- превращаться в текст или UI.\n\n" +
+"Используй flocking-подобное поведение,\n" +
+"но в упрощённой форме, подходящей для Chromium 84.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"17. VECTOR FIELD REVEAL — ФОРМИРОВАНИЕ ИЗ ПОТОКА\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Поток частиц движется через экран.\n" +
+"Затем поле направления постепенно меняется,\n" +
+"и частицы начинают формировать конкретный объект.\n\n" +
+"Например:\n" +
+"хаотичный поток → логотипоподобная форма;\n" +
+"поток данных → график;\n" +
+"поток точек → интерфейс;\n" +
+"поток → финальная надпись.\n\n" +
+"Это особенно хорошо подходит для climax.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"18. VISUAL ECHO — ПОСЛЕДЕЙСТВИЕ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"После важного действия оставляй короткое визуальное эхо.\n\n" +
+"Например:\n" +
+"объект двигается → за ним остаётся несколько\n" +
+"полупрозрачных состояний → они постепенно собираются.\n\n" +
+"Или:\n" +
+"клик → несколько концентрических волн →\n" +
+"реакция элементов по очереди.\n\n" +
+"Эхо должно подчёркивать причинность события.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"19. TIME FREEZE — КОНТРАСТ ДВИЖЕНИЯ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Иногда неожиданно останови почти всю сцену\n" +
+"на 0.2–0.5 секунды перед важным событием.\n\n" +
+"Оставь движение только одного объекта.\n\n" +
+"После паузы запусти основное событие.\n\n" +
+"Это создаёт ощущение anticipation.\n\n" +
+"НЕ используй постоянно.\n" +
+"Максимум несколько раз за ролик.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"20. VISUAL GRAVITY — СМЕНА СИЛЫ ТЯЖЕСТИ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"В особый момент элементы могут временно изменить направление\n" +
+"движения, будто гравитация изменилась.\n\n" +
+"Например:\n" +
+"элементы падают вниз → внезапно останавливаются →\n" +
+"начинают подниматься к результату.\n\n" +
+"Используй только если это усиливает смысл сцены.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"⚠️ ПРОИЗВОДИТЕЛЬНОСТЬ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Все перечисленные эффекты должны быть совместимы\n" +
+"с Chromium 84.\n\n" +
+"НЕ используй:\n" +
+"- SVG animation;\n" +
+"- WebGL;\n" +
+"- CSS filter;\n" +
+"- backdrop-filter;\n" +
+"- shadowBlur в массовых циклах;\n" +
+"- сложные физические симуляции;\n" +
+"- тысячи объектов без необходимости.\n\n" +
+"Предпочитай:\n" +
+"- простую математику;\n" +
+"- заранее рассчитанные параметры;\n" +
+"- offscreen canvas;\n" +
+"- массивы объектов;\n" +
+"- interpolation;\n" +
+"- easing;\n" +
+"- alpha compositing;\n" +
+"- обычные Canvas 2D primitives.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"💎 ГЛАВНОЕ ПРАВИЛО ЭФФЕКТОВ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"НЕ спрашивай себя:\n" +
+"\"Как добавить ещё эффект?\"\n\n" +
+"Спрашивай:\n" +
+"\"Как сделать это изменение визуально невозможным\n" +
+"для обычной презентации?\"\n\n" +
+"Каждый сильный эффект должен помогать показать:\n" +
+"ПРОБЛЕМА → ДЕЙСТВИЕ → ТРАНСФОРМАЦИЯ → РЕЗУЛЬТАТ.\n\n" +
+"Перед генерацией сцены выбери подходящий набор эффектов.\n" +
+"Не используй один и тот же набор в каждом ролике.\n" +
+"Комбинация должна зависеть от продукта.\n\n" +
+"Например, один ролик может использовать:\n" +
+"MORPH + PARTICLE ATTRACTOR + CAMERA THROUGH OBJECT.\n\n" +
+"Другой:\n" +
+"FLOW FIELD + DATA STREAM + MAGNETIC SNAP.\n\n" +
+"Другой:\n" +
+"PARTICLE TEXT + RIPPLE + PARALLAX + DISINTEGRATION.\n\n" +
+"Другой:\n" +
+"OBJECT SWARM + VISUAL GRAVITY + SCALE TRANSFORMATION.\n\n" +
+"Эти комбинации являются только примерами.\n" +
+"Не повторяй их буквально.\n" +
+"!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n"+
+"Примеры возможных эффектов\n"+ 
+"!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n"+
+"═══════════════════════════════════════════════\n" +
+    "ПРИМЕРЫ КОДА CANVAS 2D (КАК РЕАЛИЗОВЫВАТЬ ЭФФЕКТЫ)\n" +
+    "═══════════════════════════════════════════════\n" +
+    "Используй эти фрагменты как готовые кирпичики. Адаптируй координаты, цвета и тайминг под задачу. Комментарии после // объясняют, что делает код и как это выглядит.\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "1. БАЗА: УТИЛИТЫ, EASING, ЦИКЛ, ЗАПИСЬ ВИДЕО\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Базовые функции\n" +
+    "const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));\n" +
+    "const lerp=(a,b,t)=>a+(b-a)*t;\n" +
+    "const seg=(p,a,b)=>clamp((p-a)/(b-a)); // кусок таймлайна: p внутри [a..b] превращается в 0..1\n" +
+    "\n" +
+    "// Набор easing: io = плавно туда-обратно, out = резкий старт и мягкая остановка, back = пружинка с перелётом, elastic = резинка, bounce = отскок\n" +
+    "const E={\n" +
+    "  linear:t=>t,\n" +
+    "  inc:t=>t*t*t,\n" +
+    "  out:t=>1-Math.pow(1-t,4),\n" +
+    "  io:t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2,\n" +
+    "  smooth:t=>t*t*(3-2*t),\n" +
+    "  back:t=>1+2.70158*Math.pow(t-1,3)+1.70158*Math.pow(t-1,2),\n" +
+    "  elastic:t=>t===0||t===1?t:Math.pow(2,-10*t)*Math.sin((t*10-.75)*TAU/3)+1,\n" +
+    "  bounce:t=>{const n=7.5625,d=2.75;if(t<1/d)return n*t*t;if(t<2/d)return n*(t-=1.5/d)*t+.75;if(t<2.5/d)return n*(t-=2.25/d)*t+.9375;return n*(t-=2.625/d)*t+.984375;}\n" +
+    "};\n" +
+    "\n" +
+    "// Детерминированный random: одинаковая последовательность при каждом запуске\n" +
+    "let seed=7; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;\n" +
+    "\n" +
+    "// Простой value-noise 1D: плавный шум для потоков, ветра, дрожания\n" +
+    "const hash=n=>{const s=Math.sin(n*127.1)*43758.5453;return s-Math.floor(s);};\n" +
+    "function noise(x){const i=Math.floor(x),f=x-i,u=f*f*(3-2*f);return lerp(hash(i),hash(i+1),u);}\n" +
+    "\n" +
+    "// Пружина: значение догоняет цель с инерцией и колебаниями (k = жёсткость, d = затухание)\n" +
+    "let sp={pos:0,vel:0};\n" +
+    "function spring(s,target,k,d,dt){const acc=(target-s.pos)*k-s.vel*d;s.vel+=acc*dt;s.pos+=s.vel*dt;return s.pos;}\n" +
+    "\n" +
+    "// Главный цикл: время идёт вперёд, кадр всегда вычисляется из времени (можно поставить на паузу и перемотать)\n" +
+    "const SL=4, scenes=[scene0,scene1,scene2]; // SL = секунд на сцену\n" +
+    "let clock=0,last=0;\n" +
+    "function frame(now){\n" +
+    "  const dt=Math.min(.05,(now-(last||now))/1000);last=now;clock+=dt;\n" +
+    "  const el=clock%(SL*scenes.length),idx=Math.floor(el/SL),p=(el%SL)/SL;\n" +
+    "  g.clearRect(0,0,W,H);drawBackground(clock);scenes[idx](p,clock);\n" +
+    "  requestAnimationFrame(frame);\n" +
+    "}\n" +
+    "requestAnimationFrame(frame);\n" +
+    "\n" +
+    "// Запись canvas в видео webm\n" +
+    "const stream=cv.captureStream(30);\n" +
+    "const rec=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8',videoBitsPerSecond:4000000});\n" +
+    "const chunks=[];rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};\n" +
+    "rec.onstop=()=>{const blob=new Blob(chunks,{type:'video/webm'});/* дальше сохранить или отправить blob */};\n" +
+    "rec.start(1000); // остановка: rec.stop() когда таймлайн закончился\n" +
+    "\n" +
+    "// Палитра в одном месте: меняешь тему, меняются все сцены\n" +
+    "const PAL={bg:'#050912',bg2:'#0b1830',accent:'#7fe7ff',accent2:'#c49bff',hot:'#ff86c8',ok:'#6df0c8',text:'#ffffff',muted:'#9ec2dc'};\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "2. ФОНЫ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Аврора: цветные пятна плавают и складываются светом (lighter). Выглядит как северное сияние.\n" +
+    "function aurora(t){\n" +
+    "  g.fillStyle=PAL.bg;g.fillRect(0,0,W,H);\n" +
+    "  g.save();g.globalCompositeOperation='lighter';\n" +
+    "  const cols=['70,110,255','0,215,190','185,85,255','255,80,150'];\n" +
+    "  for(let i=0;i<4;i++){\n" +
+    "    const x=W/2+Math.sin(t*.5+i*1.7)*280,y=H/2+Math.cos(t*.4+i*2.3)*430,r=390+Math.sin(t+i)*60;\n" +
+    "    const gr=g.createRadialGradient(x,y,0,x,y,r);\n" +
+    "    gr.addColorStop(0,'rgba('+cols[i]+',.26)');gr.addColorStop(1,'rgba('+cols[i]+',0)');\n" +
+    "    g.fillStyle=gr;g.fillRect(0,0,W,H);\n" +
+    "  }\n" +
+    "  g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Синтвейв-сетка: линии сходятся в точку схода, горизонтали бегут на зрителя\n" +
+    "function grid(t){\n" +
+    "  g.save();g.strokeStyle='rgba(120,200,255,.16)';g.lineWidth=1.5;g.beginPath();\n" +
+    "  for(let i=-12;i<=12;i++){g.moveTo(360,790);g.lineTo(360+i*170,H);}\n" +
+    "  for(let k=0;k<10;k++){const z=((k+t*.6)%10)/10,y=790+Math.pow(z,2.2)*490;g.moveTo(0,y);g.lineTo(W,y);}\n" +
+    "  g.stroke();g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Движущийся линейный градиент: цвета плывут по времени\n" +
+    "const lg=g.createLinearGradient(Math.sin(t)*200,0,W+Math.sin(t)*200,H);\n" +
+    "lg.addColorStop(0,'#101b2d');lg.addColorStop(.5,'#1d3b73');lg.addColorStop(1,'#3a1c5e');\n" +
+    "g.fillStyle=lg;g.fillRect(0,0,W,H);\n" +
+    "\n" +
+    "// Конический градиент: радужное колесо или радарный сектор\n" +
+    "const cg=g.createConicGradient(t,360,640);\n" +
+    "cg.addColorStop(0,'#ff4d6d');cg.addColorStop(.33,'#4dd2ff');cg.addColorStop(.66,'#a56bff');cg.addColorStop(1,'#ff4d6d');\n" +
+    "g.fillStyle=cg;g.beginPath();g.arc(360,640,250,0,TAU);g.fill();\n" +
+    "\n" +
+    "// Звёздное небо с мерцанием и параллаксом: у каждой звезды своя глубина z\n" +
+    "const STARS=Array.from({length:120},()=>({x:rnd()*W,y:rnd()*H,z:.2+rnd()*.8,ph:rnd()*TAU}));\n" +
+    "for(const s of STARS){\n" +
+    "  const tw=.5+.5*Math.sin(t*2+s.ph);g.fillStyle='rgba(255,255,255,'+(.2+.7*tw*s.z)+')';\n" +
+    "  g.beginPath();g.arc((s.x+t*8*s.z)%W,s.y,.6+s.z*1.8,0,TAU);g.fill();\n" +
+    "}\n" +
+    "\n" +
+    "// Цифровой дождь (Matrix): полупрозрачная заливка вместо очистки даёт хвосты\n" +
+    "const cols=Math.floor(W/20),drops=Array.from({length:cols},()=>rnd()*H/20);\n" +
+    "function matrix(){\n" +
+    "  g.fillStyle='rgba(5,9,18,.15)';g.fillRect(0,0,W,H);\n" +
+    "  g.font='18px monospace';g.fillStyle='#4dffb0';\n" +
+    "  for(let i=0;i<cols;i++){\n" +
+    "    g.fillText(String.fromCharCode(0x30A0+Math.random()*96),i*20,drops[i]*20);\n" +
+    "    if(drops[i]*20>H&&Math.random()>.975)drops[i]=0;drops[i]+=1;\n" +
+    "  }\n" +
+    "}\n" +
+    "\n" +
+    "// Сетка точек с волной: размер и яркость зависят от расстояния до центра и времени\n" +
+    "for(let y=40;y<H;y+=40)for(let x=40;x<W;x+=40){\n" +
+    "  const d=Math.hypot(x-360,y-640),k=.5+.5*Math.sin(d*.02-t*3);\n" +
+    "  g.fillStyle='rgba(120,220,255,'+(.15+.6*k)+')';g.beginPath();g.arc(x,y,1.5+3*k,0,TAU);g.fill();\n" +
+    "}\n" +
+    "\n" +
+    "// Flow field: частицы текут по шумовому полю и оставляют длинные следы\n" +
+    "const FP=Array.from({length:600},()=>({x:rnd()*W,y:rnd()*H}));\n" +
+    "function flow(t){\n" +
+    "  g.fillStyle='rgba(5,9,18,.06)';g.fillRect(0,0,W,H);g.strokeStyle='rgba(120,220,255,.5)';\n" +
+    "  for(const q of FP){\n" +
+    "    const a=(noise(q.x*.004+t*.1)*2+noise(q.y*.004+50))*TAU;\n" +
+    "    const nx=q.x+Math.cos(a)*2,ny=q.y+Math.sin(a)*2;\n" +
+    "    g.beginPath();g.moveTo(q.x,q.y);g.lineTo(nx,ny);g.stroke();q.x=nx;q.y=ny;\n" +
+    "    if(q.x<0||q.x>W||q.y<0||q.y>H){q.x=Math.random()*W;q.y=Math.random()*H;}\n" +
+    "  }\n" +
+    "}\n" +
+    "\n" +
+    "// Боке: крупные мягкие круги плывут вверх\n" +
+    "for(let i=0;i<14;i++){\n" +
+    "  const x=(i*97+t*10*(i%3+1))%W,y=H-((i*181+t*25*(i%4+1))%H),r=30+(i*13)%60;\n" +
+    "  const gr=g.createRadialGradient(x,y,0,x,y,r);\n" +
+    "  gr.addColorStop(0,'rgba(255,200,255,.25)');gr.addColorStop(.8,'rgba(255,200,255,.08)');gr.addColorStop(1,'rgba(255,200,255,0)');\n" +
+    "  g.fillStyle=gr;g.fillRect(x-r,y-r,r*2,r*2);\n" +
+    "}\n" +
+    "\n" +
+    "// Лучи света (god rays): клинья из одной точки, слегка качаются\n" +
+    "g.save();g.translate(360,-100);g.globalCompositeOperation='lighter';\n" +
+    "for(let i=0;i<9;i++){\n" +
+    "  const a=Math.PI/2+(i-4)*.16+Math.sin(t*.5+i)*.05;\n" +
+    "  g.fillStyle='rgba(255,230,180,.06)';g.beginPath();g.moveTo(0,0);\n" +
+    "  g.lineTo(Math.cos(a-.03)*1600,Math.sin(a-.03)*1600);g.lineTo(Math.cos(a+.03)*1600,Math.sin(a+.03)*1600);g.fill();\n" +
+    "}\n" +
+    "g.restore();\n" +
+    "\n" +
+    "// Метаболлы: белые круги на чёрном, потом blur + сильный contrast склеивает их в жидкие капли\n" +
+    "const mc=document.createElement('canvas');mc.width=W;mc.height=H;const mx=mc.getContext('2d');\n" +
+    "function metaballs(t){\n" +
+    "  mx.fillStyle='#000';mx.fillRect(0,0,W,H);mx.fillStyle='#fff';\n" +
+    "  for(let i=0;i<6;i++){mx.beginPath();mx.arc(360+Math.sin(t+i*1.3)*200,640+Math.cos(t*.8+i*2)*300,70+i*8,0,TAU);mx.fill();}\n" +
+    "  g.filter='blur(16px) contrast(25)';g.drawImage(mc,0,0);g.filter='none';\n" +
+    "}\n" +
+    "\n" +
+    "// Процедурное зерно поверх кадра\n" +
+    "g.fillStyle='rgba(255,255,255,.07)';\n" +
+    "for(let i=0;i<80;i++)g.fillRect(Math.random()*W,Math.random()*H,1.5,1.5);\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "3. ЧАСТИЦЫ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Созвездие: частицы плывут, линии между близкими, курсор отталкивает\n" +
+    "const P=Array.from({length:70},()=>({x:rnd()*W,y:rnd()*H,z:.3+rnd()*.7,vx:(rnd()-.5)*22,vy:-10-rnd()*28}));\n" +
+    "const mouse={x:-999,y:-999};\n" +
+    "function particles(dt){\n" +
+    "  for(const q of P){\n" +
+    "    q.x+=q.vx*q.z*dt;q.y+=q.vy*q.z*dt; // z = глубина: далёкие частицы медленнее\n" +
+    "    if(q.y<-6)q.y=H+6;if(q.x<-6)q.x=W+6;if(q.x>W+6)q.x=-6;\n" +
+    "    const dx=q.x-mouse.x,dy=q.y-mouse.y,d=dx*dx+dy*dy;\n" +
+    "    if(d<20000){const k=Math.sqrt(d)||1;q.x+=dx/k*60*dt;q.y+=dy/k*60*dt;} // отталкивание от курсора\n" +
+    "  }\n" +
+    "  for(let i=0;i<P.length;i++)for(let j=i+1;j<P.length;j++){\n" +
+    "    const dx=P[i].x-P[j].x,dy=P[i].y-P[j].y,d=Math.sqrt(dx*dx+dy*dy);\n" +
+    "    if(d<130){g.strokeStyle='rgba(140,220,255,'+(1-d/130)*.2+')';g.beginPath();g.moveTo(P[i].x,P[i].y);g.lineTo(P[j].x,P[j].y);g.stroke();}\n" +
+    "  }\n" +
+    "  for(const q of P){g.fillStyle='rgba(170,235,255,'+(.2+.5*q.z)+')';g.beginPath();g.arc(q.x,q.y,1+q.z*2.2,0,TAU);g.fill();}\n" +
+    "}\n" +
+    "\n" +
+    "// Конфетти: позиция как формула от времени (выстрел + гравитация), листик переворачивается через scale по cos\n" +
+    "const CF=Array.from({length:130},()=>({a:rnd()*TAU,sp:200+rnd()*520,r:rnd()*TAU,rs:3+rnd()*9,c:'hsl('+Math.floor(rnd()*360)+',90%,62%)',s:8+rnd()*10}));\n" +
+    "function confetti(s){ // s = секунды с момента выстрела\n" +
+    "  for(const c of CF){\n" +
+    "    const x=360+Math.cos(c.a)*c.sp*s*.75,y=650+Math.sin(c.a)*c.sp*s*.75+420*s*s;\n" +
+    "    g.save();g.translate(x,y);g.rotate(c.r+c.rs*s);g.scale(1,Math.cos(c.rs*s*1.3));\n" +
+    "    g.globalAlpha=clamp(1.6-s*.6);g.fillStyle=c.c;g.fillRect(-c.s/2,-c.s/4,c.s,c.s/2);g.restore();\n" +
+    "  }\n" +
+    "}\n" +
+    "\n" +
+    "// Искры и салют: взрыв в точке, гравитация, короткие светящиеся штрихи\n" +
+    "const sparks=[];\n" +
+    "function burst(x,y,n){for(let i=0;i<n;i++){const a=Math.random()*TAU,s=100+Math.random()*400;sparks.push({x:x,y:y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:1,c:'hsl('+(30+Math.random()*30)+',100%,60%)'});}}\n" +
+    "function drawSparks(dt){\n" +
+    "  g.save();g.globalCompositeOperation='lighter';g.lineWidth=2;\n" +
+    "  for(let i=sparks.length-1;i>=0;i--){\n" +
+    "    const s=sparks[i];s.vy+=600*dt;s.x+=s.vx*dt;s.y+=s.vy*dt;s.life-=dt*1.2;\n" +
+    "    if(s.life<=0){sparks.splice(i,1);continue;}\n" +
+    "    g.strokeStyle=s.c;g.globalAlpha=s.life;g.beginPath();g.moveTo(s.x,s.y);g.lineTo(s.x-s.vx*.03,s.y-s.vy*.03);g.stroke();\n" +
+    "  }\n" +
+    "  g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Шлейф за движущимся объектом: храним прошлые позиции, рисуем меньше и прозрачнее\n" +
+    "const trail=[];\n" +
+    "function drawTrail(x,y){\n" +
+    "  trail.unshift({x:x,y:y});if(trail.length>24)trail.pop();\n" +
+    "  for(let i=0;i<trail.length;i++){g.fillStyle='rgba(127,231,255,'+(1-i/trail.length)*.8+')';g.beginPath();g.arc(trail[i].x,trail[i].y,10*(1-i/trail.length),0,TAU);g.fill();}\n" +
+    "}\n" +
+    "\n" +
+    "// Частицы собирают текст: сэмплируем пиксели буквы в offscreen, частицы летят к этим точкам\n" +
+    "const oc=document.createElement('canvas');oc.width=W;oc.height=300;const ox=oc.getContext('2d');\n" +
+    "ox.fillStyle='#fff';ox.font='900 150px Arial';ox.textAlign='center';ox.textBaseline='middle';ox.fillText('HELLO',360,150);\n" +
+    "const px=ox.getImageData(0,0,W,300).data,dots=[];\n" +
+    "for(let y=0;y<300;y+=6)for(let x=0;x<W;x+=6)if(px[(y*W+x)*4+3]>128)dots.push({x:rnd()*W,y:rnd()*H,tx:x,ty:y+500});\n" +
+    "function drawDots(k){ // k = скорость сборки 0.08\n" +
+    "  g.fillStyle='#7fe7ff';\n" +
+    "  for(const d of dots){d.x+=(d.tx-d.x)*k;d.y+=(d.ty-d.y)*k;g.fillRect(d.x,d.y,4,4);}\n" +
+    "}\n" +
+    "\n" +
+    "// Пузыри: поднимаются с покачиванием, блик внутри\n" +
+    "for(let i=0;i<10;i++){\n" +
+    "  const y=H-((t*40*(1+i%3)+i*160)%(H+100)),x=80+i*62+Math.sin(t*2+i)*20,r=14+(i%4)*8;\n" +
+    "  g.strokeStyle='rgba(180,235,255,.6)';g.lineWidth=2;g.beginPath();g.arc(x,y,r,0,TAU);g.stroke();\n" +
+    "  g.fillStyle='rgba(255,255,255,.5)';g.beginPath();g.arc(x-r*.3,y-r*.3,r*.2,0,TAU);g.fill();\n" +
+    "}\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "4. ТЕКСТ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Универсальный текст: glow = свечение через shadowBlur, color может быть градиентом\n" +
+    "function txt(s,x,y,size,color,o){\n" +
+    "  o=o||{};g.save();g.globalAlpha*=(o.alpha===undefined?1:o.alpha);\n" +
+    "  g.font=(o.w||900)+' '+size+'px Arial,Helvetica,sans-serif';g.textAlign=o.a||'center';g.textBaseline='middle';\n" +
+    "  if(o.glow){g.shadowColor=o.gc||'#7fe7ff';g.shadowBlur=o.glow;}\n" +
+    "  if(o.stroke){g.lineWidth=o.lw||2;g.strokeStyle=color;g.strokeText(s,x,y);}else{g.fillStyle=color;g.fillText(s,x,y);}\n" +
+    "  g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Побуквенный вылет: у каждой буквы своя задержка, пружина, поворот и fade\n" +
+    "function letters(s,x,y,size,p,color,glow){\n" +
+    "  g.font='900 '+size+'px Arial';const w=g.measureText(s).width;let cx=x-w/2;\n" +
+    "  for(let i=0;i<s.length;i++){\n" +
+    "    const cw=g.measureText(s[i]).width,q=E.back(seg(p,i*.05,i*.05+.3));\n" +
+    "    g.save();g.translate(cx+cw/2,y+(1-q)*90);g.rotate((1-q)*.6);g.globalAlpha*=clamp(q*2);\n" +
+    "    txt(s[i],0,0,size,color,{glow:glow});g.restore();cx+=cw;\n" +
+    "  }\n" +
+    "}\n" +
+    "\n" +
+    "// Typewriter: печать по символам с мигающим курсором\n" +
+    "function typewriter(s,x,y,size,p,t){\n" +
+    "  g.font='700 '+size+'px Arial';const w=g.measureText(s).width,n=Math.floor(p*s.length);\n" +
+    "  txt(s.slice(0,n)+(Math.floor(t*3)%2?'▌':''),x-w/2,y,size,'#bcd9ec',{a:'left',w:700});\n" +
+    "}\n" +
+    "\n" +
+    "// Скремблинг (decode): символы мелькают и по очереди фиксируются\n" +
+    "function scramble(s,p){\n" +
+    "  const ch='ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#@%&';let out='';\n" +
+    "  for(let i=0;i<s.length;i++)out+=p>(i+1)/s.length?s[i]:ch[Math.floor(Math.random()*ch.length)];\n" +
+    "  return out;\n" +
+    "}\n" +
+    "\n" +
+    "// Glitch: три копии со сдвигом (красная, циан, белая) складываются светом, на пиках сдвиг полос кадра\n" +
+    "function glitch(s,x,y,size,t){\n" +
+    "  const spike=Math.sin(t*9)>.8||Math.sin(t*23)>.96,j=spike?(Math.random()-.5)*34:0;\n" +
+    "  g.save();g.globalCompositeOperation='lighter';\n" +
+    "  txt(s,x+j-7,y,size,'#ff2d55');txt(s,x+j+7,y,size,'#00e5ff');txt(s,x+j,y,size,'#444');\n" +
+    "  g.restore();\n" +
+    "  if(spike)for(let i=0;i<4;i++){const yy=y-size/2+Math.random()*size,h=8+Math.random()*24;g.drawImage(cv,0,yy,W,h,(Math.random()-.5)*70,yy,W,h);}\n" +
+    "}\n" +
+    "\n" +
+    "// Неон: три прохода с разным размытием и белое ядро; редкое мигание\n" +
+    "function neon(s,x,y,size,color,t){\n" +
+    "  const f=Math.sin(t*3.1)>.93?.3:1;\n" +
+    "  for(const k of [50,24,10])txt(s,x,y,size,color,{glow:k,gc:color,alpha:f});\n" +
+    "  txt(s,x,y,size,'#fff',{alpha:f});\n" +
+    "}\n" +
+    "\n" +
+    "// Рисующийся контур: пунктир большой длины и сдвиг dashOffset\n" +
+    "g.save();g.font='900 118px Arial';g.textAlign='center';g.textBaseline='middle';\n" +
+    "g.setLineDash([260,260]);g.lineDashOffset=-t*220;g.lineWidth=3;g.strokeStyle='#6df0c8';\n" +
+    "g.shadowColor='#6df0c8';g.shadowBlur=14;g.strokeText('OUTLINE',360,740);g.restore();\n" +
+    "\n" +
+    "// Градиентный текст, градиент движется по времени\n" +
+    "const tg=g.createLinearGradient(140+Math.sin(t)*120,0,580+Math.sin(t)*120,0);\n" +
+    "tg.addColorStop(0,'#7fe7ff');tg.addColorStop(.5,'#c49bff');tg.addColorStop(1,'#ff86c8');\n" +
+    "txt('GRADIENT',360,300,120,tg,{glow:20});\n" +
+    "\n" +
+    "// Волна: каждая буква на своей фазе синуса и с плавающим цветом\n" +
+    "function waveText(s,x,y,size,t){\n" +
+    "  g.font='900 '+size+'px Arial';const w=g.measureText(s).width;let cx=x-w/2;\n" +
+    "  for(let i=0;i<s.length;i++){const cw=g.measureText(s[i]).width;\n" +
+    "    txt(s[i],cx+cw/2,y+Math.sin(t*3+i*.8)*32,size,'hsl('+((200+i*40+t*30)%360)+',90%,68%)',{glow:12});cx+=cw;}\n" +
+    "}\n" +
+    "\n" +
+    "// Счётчик числа с разделителем разрядов\n" +
+    "const val=Math.floor(12480*E.out(seg(p,.1,.6)));\n" +
+    "txt(val.toLocaleString('ru-RU'),360,400,110,'#fff',{glow:16});\n" +
+    "\n" +
+    "// Пульсация (дыхание) текста: масштаб вокруг центра\n" +
+    "g.save();g.translate(360,300);g.scale(1+.06*Math.sin(t*3),1+.06*Math.sin(t*3));txt('PULSE',0,0,100,'#fff');g.restore();\n" +
+    "\n" +
+    "// Текст по окружности: каждая буква поворачивается на свой угол\n" +
+    "function circText(s,cx,cy,r,rot,size){\n" +
+    "  g.save();g.translate(cx,cy);g.rotate(rot);g.font='800 '+size+'px Arial';g.textAlign='center';g.fillStyle='#fff';\n" +
+    "  for(let i=0;i<s.length;i++){g.save();g.rotate(i/s.length*TAU);g.translate(0,-r);g.fillText(s[i],0,0);g.restore();}\n" +
+    "  g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Длинная тень: множество копий со сдвигом под 45 градусов\n" +
+    "function longShadow(s,x,y,size){\n" +
+    "  g.font='900 '+size+'px Arial';g.textAlign='center';g.textBaseline='middle';\n" +
+    "  for(let i=60;i>0;i--){g.fillStyle='rgba(0,0,0,'+(.02+(i/60)*.03)+')';g.fillText(s,x+i*.7,y+i*.7);}\n" +
+    "  g.fillStyle='#fff';g.fillText(s,x,y);\n" +
+    "}\n" +
+    "\n" +
+    "// Отражение: перевернуть по вертикали и сделать полупрозрачным\n" +
+    "g.save();g.translate(0,y*2+size*.15);g.scale(1,-1);g.globalAlpha=.22;txt(s,x,y,size,'#fff');g.restore();\n" +
+    "\n" +
+    "// Выезд из маски: текст поднимается из-за невидимой линии\n" +
+    "function maskReveal(s,x,y,size,e){\n" +
+    "  g.save();g.beginPath();g.rect(0,y-size/2,W,size);g.clip();\n" +
+    "  txt(s,x,y+(1-e)*size,size,'#fff');g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Маркер-подсветка: цветная плашка растёт под словом\n" +
+    "g.fillStyle='rgba(255,220,80,.45)';g.fillRect(120,y-30,480*E.out(p),60);txt('ВАЖНО',360,y,56,'#fff');\n" +
+    "\n" +
+    "// Текст-маска: градиент виден только внутри букв (делается в offscreen, потому что source-in действует на весь холст)\n" +
+    "const tc=document.createElement('canvas');tc.width=W;tc.height=200;const tx=tc.getContext('2d');\n" +
+    "tx.font='900 140px Arial';tx.textAlign='center';tx.textBaseline='middle';tx.fillStyle='#fff';tx.fillText('MASK',360,100);\n" +
+    "tx.globalCompositeOperation='source-in';\n" +
+    "const mg=tx.createLinearGradient(0,0,W,0);mg.addColorStop(0,'#ff86c8');mg.addColorStop(1,'#7fe7ff');tx.fillStyle=mg;tx.fillRect(0,0,W,200);\n" +
+    "g.drawImage(tc,0,500);\n" +
+    "\n" +
+    "// Автоподбор размера шрифта под ширину\n" +
+    "function fit(s,maxW,size,w){let z=size;g.font=(w||800)+' '+z+'px Arial';while(g.measureText(s).width>maxW&&z>20){z--;g.font=(w||800)+' '+z+'px Arial';}return z;}\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "5. UI: КАРТОЧКИ, КНОПКИ, ИКОНКИ, СОЕДИНЕНИЯ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Стеклянная карточка: градиент, тень, рамка, бегущий блик внутри clip\n" +
+    "function glass(x,y,w,h,p,accent,t){\n" +
+    "  g.save();g.translate(0,(1-E.out(p))*70);g.globalAlpha*=p; // появление: снизу вверх с fade\n" +
+    "  g.shadowColor='rgba(0,0,0,.55)';g.shadowBlur=40;g.shadowOffsetY=20;\n" +
+    "  g.beginPath();g.roundRect(x,y,w,h,30);\n" +
+    "  const gr=g.createLinearGradient(x,y,x+w,y+h);gr.addColorStop(0,'rgba(255,255,255,.17)');gr.addColorStop(1,'rgba(255,255,255,.04)');\n" +
+    "  g.fillStyle=gr;g.fill();\n" +
+    "  g.shadowColor='transparent';g.strokeStyle='rgba(255,255,255,.24)';g.lineWidth=1.5;g.stroke();\n" +
+    "  g.save();g.clip(); // блик не выходит за края карточки\n" +
+    "  const sx=x+(((t*.35)%1.7)-.35)*w,sg=g.createLinearGradient(sx-70,0,sx+70,0);\n" +
+    "  sg.addColorStop(0,'rgba(255,255,255,0)');sg.addColorStop(.5,'rgba(255,255,255,.2)');sg.addColorStop(1,'rgba(255,255,255,0)');\n" +
+    "  g.fillStyle=sg;g.fillRect(sx-70,y,140,h);g.restore();\n" +
+    "  g.fillStyle=accent;g.beginPath();g.roundRect(x,y+h*.2,7,h*.6,3);g.fill();\n" +
+    "  g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Стаггер карточек: у каждой свой отрезок таймлайна\n" +
+    "const ap=i=>E.out(seg(p,i*.12,i*.12+.3));\n" +
+    "glass(60,190,600,300,ap(0),'#7fe7ff',t);glass(60,540,600,300,ap(1),'#c49bff',t);glass(60,890,600,300,ap(2),'#ff86c8',t);\n" +
+    "\n" +
+    "// Градиентная рамка\n" +
+    "const bg2=g.createLinearGradient(100,300,620,500);bg2.addColorStop(0,'#7fe7ff');bg2.addColorStop(1,'#c49bff');\n" +
+    "g.strokeStyle=bg2;g.lineWidth=3;g.beginPath();g.roundRect(100,300,520,200,24);g.stroke();\n" +
+    "\n" +
+    "// Круговой прогресс со скруглёнными концами, градиентом и свечением\n" +
+    "function ring(cx,cy,r,prog){\n" +
+    "  g.save();g.lineWidth=24;g.lineCap='round';\n" +
+    "  g.strokeStyle='rgba(255,255,255,.1)';g.beginPath();g.arc(cx,cy,r,0,TAU);g.stroke();\n" +
+    "  const rg=g.createLinearGradient(cx-r,cy,cx+r,cy);rg.addColorStop(0,'#7fe7ff');rg.addColorStop(1,'#c49bff');\n" +
+    "  g.strokeStyle=rg;g.shadowColor='#9bb8ff';g.shadowBlur=22;\n" +
+    "  g.beginPath();g.arc(cx,cy,r,-Math.PI/2,-Math.PI/2+TAU*prog);g.stroke();g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Линейный прогресс-бар\n" +
+    "function bar(x,y,w,prog,color){\n" +
+    "  g.fillStyle='rgba(255,255,255,.12)';g.beginPath();g.roundRect(x,y,w,10,5);g.fill();\n" +
+    "  g.fillStyle=color;g.beginPath();g.roundRect(x,y,Math.max(10,w*prog),10,5);g.fill();\n" +
+    "}\n" +
+    "\n" +
+    "// Кнопка с ripple от точки нажатия\n" +
+    "function button(x,y,w,h,label,press){ // press 0..1 = прогресс волны\n" +
+    "  g.save();g.beginPath();g.roundRect(x,y,w,h,h/2);g.fillStyle='#4e6bff';g.fill();g.clip();\n" +
+    "  if(press>0){g.fillStyle='rgba(255,255,255,'+(.35*(1-press))+')';g.beginPath();g.arc(x+w/2,y+h/2,press*w*.7,0,TAU);g.fill();}\n" +
+    "  g.restore();txt(label,x+w/2,y+h/2,28,'#fff');\n" +
+    "}\n" +
+    "\n" +
+    "// Спиннер: вращающаяся дуга\n" +
+    "g.lineWidth=8;g.lineCap='round';g.strokeStyle='#7fe7ff';g.beginPath();g.arc(360,640,40,t*4,t*4+Math.PI*1.4);g.stroke();\n" +
+    "\n" +
+    "// Три точки набора текста в чате\n" +
+    "for(let i=0;i<3;i++){g.fillStyle='rgba(255,255,255,.8)';g.beginPath();g.arc(330+i*30,640-Math.abs(Math.sin(t*5-i*.6))*10,7,0,TAU);g.fill();}\n" +
+    "\n" +
+    "// Скелетон-загрузка: серая плашка с бегущим бликом\n" +
+    "function skeleton(x,y,w,h,t){\n" +
+    "  g.save();g.beginPath();g.roundRect(x,y,w,h,10);g.fillStyle='rgba(255,255,255,.08)';g.fill();g.clip();\n" +
+    "  const sx=x+((t*.8)%1.6-.3)*w,sg=g.createLinearGradient(sx-60,0,sx+60,0);\n" +
+    "  sg.addColorStop(0,'rgba(255,255,255,0)');sg.addColorStop(.5,'rgba(255,255,255,.18)');sg.addColorStop(1,'rgba(255,255,255,0)');\n" +
+    "  g.fillStyle=sg;g.fillRect(sx-60,y,120,h);g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Стрелка с наконечником\n" +
+    "function arrow(x1,y1,x2,y2,color,alpha){\n" +
+    "  g.save();g.globalAlpha=alpha===undefined?1:alpha;g.strokeStyle=color;g.fillStyle=color;g.lineWidth=3;\n" +
+    "  g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke();\n" +
+    "  const a=Math.atan2(y2-y1,x2-x1);\n" +
+    "  g.beginPath();g.moveTo(x2,y2);g.lineTo(x2-13*Math.cos(a-.55),y2-13*Math.sin(a-.55));g.lineTo(x2-13*Math.cos(a+.55),y2-13*Math.sin(a+.55));g.closePath();g.fill();g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Соединение безье с бегущей точкой-сигналом\n" +
+    "function bez(a,b,c,d,k){const u=1-k;return{x:u*u*u*a.x+3*u*u*k*b.x+3*u*k*k*c.x+k*k*k*d.x,y:u*u*u*a.y+3*u*u*k*b.y+3*u*k*k*c.y+k*k*k*d.y};}\n" +
+    "const A={x:150,y:400},B={x:150,y:600},C={x:570,y:500},D={x:570,y:700};\n" +
+    "g.strokeStyle='rgba(127,231,255,.5)';g.lineWidth=3;g.beginPath();g.moveTo(A.x,A.y);g.bezierCurveTo(B.x,B.y,C.x,C.y,D.x,D.y);g.stroke();\n" +
+    "const pt=bez(A,B,C,D,(t*.4)%1);g.fillStyle='#fff';g.shadowColor='#7fe7ff';g.shadowBlur=20;g.beginPath();g.arc(pt.x,pt.y,8,0,TAU);g.fill();g.shadowBlur=0;\n" +
+    "\n" +
+    "// Рисующаяся галочка: две линии растут по очереди\n" +
+    "function check(p){\n" +
+    "  const q1=seg(p,0,.4),q2=seg(p,.4,1),A=[280,660],B=[335,715],C=[445,590];\n" +
+    "  g.save();g.lineCap='round';g.lineJoin='round';g.lineWidth=16;g.strokeStyle='#6df0c8';g.shadowColor='#6df0c8';g.shadowBlur=30;\n" +
+    "  if(q1>0){g.beginPath();g.moveTo(A[0],A[1]);g.lineTo(lerp(A[0],B[0],q1),lerp(A[1],B[1],q1));if(q2>0)g.lineTo(lerp(B[0],C[0],q2),lerp(B[1],C[1],q2));g.stroke();}\n" +
+    "  g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Рисование любого пути на глазах: dash длиной с путь + dashOffset\n" +
+    "const pathLen=800; // длина пути (можно оценить или посчитать по точкам)\n" +
+    "g.setLineDash([pathLen,pathLen]);g.lineDashOffset=pathLen*(1-E.io(p));g.stroke();g.setLineDash([]);\n" +
+    "\n" +
+    "// Окно браузера: рамка, три кнопки, адресная строка, строки контента\n" +
+    "function browserWindow(x,y,w,h){\n" +
+    "  g.beginPath();g.roundRect(x,y,w,h,22);g.fillStyle='rgba(8,18,31,.92)';g.fill();g.strokeStyle='rgba(122,194,233,.32)';g.stroke();\n" +
+    "  ['#ff7d78','#ffc76c','#67d8a7'].forEach((c,i)=>{g.fillStyle=c;g.beginPath();g.arc(x+25+i*22,y+27,6,0,TAU);g.fill();});\n" +
+    "  g.fillStyle='rgba(255,255,255,.06)';g.beginPath();g.roundRect(x+20,y+72,w-40,47,12);g.fill();\n" +
+    "  for(let i=0;i<3;i++){g.fillStyle='rgba(255,255,255,.05)';g.beginPath();g.roundRect(x+22,y+144+i*88,w-44,70,13);g.fill();}\n" +
+    "}\n" +
+    "\n" +
+    "// Курсор мыши, который плывёт к цели и кликает кольцом\n" +
+    "function cursorTo(fromX,fromY,toX,toY,q){\n" +
+    "  const e=E.io(clamp(q)),x=lerp(fromX,toX,e),y=lerp(fromY,toY,e);\n" +
+    "  g.fillStyle='#fff';g.strokeStyle='#17425a';g.lineWidth=2;g.beginPath();g.moveTo(x,y);g.lineTo(x+1,y+32);g.lineTo(x+9,y+24);g.lineTo(x+16,y+40);g.lineTo(x+23,y+37);g.lineTo(x+16,y+20);g.lineTo(x+28,y+20);g.closePath();g.fill();g.stroke();\n" +
+    "  if(q>1&&q<1.5){g.strokeStyle='rgba(127,231,255,'+(1.5-q)*2+')';g.beginPath();g.arc(toX,toY,(q-1)*80,0,TAU);g.stroke();} // кольцо клика\n" +
+    "}\n" +
+    "\n" +
+    "// Скос (skew) для наклонной карточки или текста\n" +
+    "g.save();g.transform(1,0,-.25,1,0,0);g.fillStyle='#4e6bff';g.fillRect(200,400,300,120);g.restore();\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "6. ГРАФИКИ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Столбцы: рост с elastic, градиент, скруглённые верхушки, свечение\n" +
+    "const v=[.5,.8,.6,.95,.7,.85,.55];\n" +
+    "for(let i=0;i<7;i++){\n" +
+    "  const q=E.elastic(seg(p,i*.06,i*.06+.5)),h=v[i]*380*q,x=80+i*84,gr=g.createLinearGradient(0,660-h,0,660);\n" +
+    "  gr.addColorStop(0,'#7fe7ff');gr.addColorStop(1,'#4e6bff');\n" +
+    "  g.fillStyle=gr;g.shadowColor='#4e6bff';g.shadowBlur=18;g.beginPath();g.roundRect(x,660-h,60,Math.max(h,1),[14,14,0,0]);g.fill();g.shadowBlur=0;\n" +
+    "}\n" +
+    "\n" +
+    "// Линия с площадью: линия рисуется через растущий clip, под ней градиентная заливка, на конце светящаяся точка\n" +
+    "const pts=[.2,.5,.35,.7,.55,.9,.75,1],n=pts.length,gx=i=>80+i*(560/(n-1)),gy=i=>1160-pts[i]*300,pr=E.io(seg(p,.35,.9));\n" +
+    "g.save();g.beginPath();g.rect(60,760,80+560*pr-60,480);g.clip();\n" +
+    "g.beginPath();for(let i=0;i<n;i++)i?g.lineTo(gx(i),gy(i)):g.moveTo(gx(i),gy(i));\n" +
+    "g.lineWidth=6;g.lineJoin='round';g.strokeStyle='#6df0c8';g.shadowColor='#6df0c8';g.shadowBlur=20;g.stroke();g.shadowBlur=0;\n" +
+    "g.lineTo(gx(n-1),1160);g.lineTo(gx(0),1160);\n" +
+    "const ag=g.createLinearGradient(0,860,0,1160);ag.addColorStop(0,'rgba(109,240,200,.35)');ag.addColorStop(1,'rgba(109,240,200,0)');\n" +
+    "g.fillStyle=ag;g.fill();g.restore();\n" +
+    "const fi=pr*(n-1),i0=Math.min(n-2,Math.floor(fi)),f=fi-i0;\n" +
+    "g.fillStyle='#fff';g.shadowColor='#6df0c8';g.shadowBlur=30;g.beginPath();g.arc(lerp(gx(i0),gx(i0+1),f),lerp(gy(i0),gy(i0+1),f),10+3*Math.sin(t*8),0,TAU);g.fill();g.shadowBlur=0;\n" +
+    "\n" +
+    "// Donut: сектора растут по очереди\n" +
+    "const vals=[40,30,20,10],cols2=['#7fe7ff','#c49bff','#ff86c8','#6df0c8'],sum=100;\n" +
+    "let start=-Math.PI/2;\n" +
+    "vals.forEach((val2,i)=>{\n" +
+    "  const full=TAU*val2/sum,grow=E.out(seg(p,i*.15,i*.15+.5));\n" +
+    "  g.beginPath();g.arc(360,640,150,start,start+full*grow-.03);g.lineWidth=44;g.strokeStyle=cols2[i];g.stroke();start+=full;\n" +
+    "});\n" +
+    "\n" +
+    "// Sparkline: маленький график в карточке\n" +
+    "g.beginPath();[3,5,4,7,6,9,8].forEach((val3,i)=>{const x=100+i*40,y=1100-val3*14;i?g.lineTo(x,y):g.moveTo(x,y);});\n" +
+    "g.strokeStyle='#7fe7ff';g.lineWidth=3;g.stroke();\n" +
+    "\n" +
+    "// Эквалайзер с отражением\n" +
+    "const base=1130;\n" +
+    "for(let i=0;i<24;i++){\n" +
+    "  const h=40+(Math.sin(t*3+i*.7)*.5+.5)*(Math.sin(t*5+i*1.3)*.5+.5)*230,x=60+i*25.5;\n" +
+    "  g.fillStyle='hsl('+(170+i*7)+',90%,62%)';g.beginPath();g.roundRect(x,base-h,18,h,6);g.fill();\n" +
+    "  g.save();g.globalAlpha=.2;g.translate(0,base*2+8);g.scale(1,-1);g.beginPath();g.roundRect(x,base-h*.5,18,h*.5,6);g.fill();g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Осциллограф: линия по синусам с шумом\n" +
+    "g.beginPath();for(let x=0;x<=W;x+=4){const y=640+Math.sin(x*.02+t*4)*80*Math.sin(x*.004+t)+(Math.random()-.5)*6;x?g.lineTo(x,y):g.moveTo(x,y);}\n" +
+    "g.strokeStyle='#6df0c8';g.lineWidth=3;g.shadowColor='#6df0c8';g.shadowBlur=12;g.stroke();g.shadowBlur=0;\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "7. 3D БЕЗ БИБЛИОТЕК\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Поворот вокруг Y (a) и X (b), перспективная проекция (f = чем дальше, тем меньше)\n" +
+    "function rot3(v,a,b){\n" +
+    "  let x=v[0],y=v[1],z=v[2],c=Math.cos(a),s=Math.sin(a);\n" +
+    "  const x1=x*c+z*s,z1=-x*s+z*c;c=Math.cos(b);s=Math.sin(b);\n" +
+    "  return[x1,y*c-z1*s,y*s+z1*c];\n" +
+    "}\n" +
+    "const proj=(v,cx,cy)=>{const f=650/(650+v[2]);return[cx+v[0]*f,cy+v[1]*f,f];};\n" +
+    "\n" +
+    "// Каркасный куб со свечением рёбер\n" +
+    "const S=170,V=[];for(let i=0;i<8;i++)V.push([(i&1?1:-1)*S,(i&2?1:-1)*S,(i&4?1:-1)*S]);\n" +
+    "const pv=V.map(v=>proj(rot3(v,t*.8,t*.5),360,430));\n" +
+    "g.save();g.lineWidth=3;g.strokeStyle='#7fe7ff';g.shadowColor='#7fe7ff';g.shadowBlur=16;g.beginPath();\n" +
+    "for(let i=0;i<8;i++)for(const m of [1,2,4])if(!(i&m)){g.moveTo(pv[i][0],pv[i][1]);g.lineTo(pv[i|m][0],pv[i|m][1]);}\n" +
+    "g.stroke();g.restore();\n" +
+    "\n" +
+    "// Сфера из точек по спирали Фибоначчи: глубина задаёт размер и яркость\n" +
+    "const N=240,R=200,ga=Math.PI*(3-Math.sqrt(5));\n" +
+    "for(let i=0;i<N;i++){\n" +
+    "  const y=1-i/(N-1)*2,r=Math.sqrt(1-y*y),th=ga*i;\n" +
+    "  const q=proj(rot3([Math.cos(th)*r*R,y*R,Math.sin(th)*r*R],-t*.56,t*.3),360,950);\n" +
+    "  g.fillStyle='hsla('+(260+i*.4)+',90%,70%,'+clamp(q[2]*q[2]*.9,.15,1)+')';g.beginPath();g.arc(q[0],q[1],2+q[2]*2.5,0,TAU);g.fill();\n" +
+    "}\n" +
+    "\n" +
+    "// Гиперпрыжок: звёзды летят на камеру и вытягиваются в штрихи\n" +
+    "const ST=Array.from({length:300},()=>({x:(rnd()-.5)*W*2,y:(rnd()-.5)*H*2,z:rnd()*1000}));\n" +
+    "function warp(dt){\n" +
+    "  for(const s of ST){\n" +
+    "    s.z-=600*dt;if(s.z<1)s.z=1000;\n" +
+    "    const k=300/s.z,k2=300/(s.z+40);\n" +
+    "    g.strokeStyle='rgba(180,230,255,'+(1-s.z/1000)+')';g.beginPath();g.moveTo(360+s.x*k2,640+s.y*k2);g.lineTo(360+s.x*k,640+s.y*k);g.stroke();\n" +
+    "  }\n" +
+    "}\n" +
+    "\n" +
+    "// Туннель из колец: кольца уходят в глубину с квадратичной перспективой, центр слегка петляет\n" +
+    "for(let i=0;i<20;i++){\n" +
+    "  const z=((i+t*3)%20)/20,rad=20+z*z*700;\n" +
+    "  g.strokeStyle='rgba(127,231,255,'+(z*.8)+')';g.lineWidth=1+z*4;\n" +
+    "  g.beginPath();g.arc(360+Math.sin(t+i*.3)*40*z,640+Math.cos(t*.8+i*.3)*40*z,rad,0,TAU);g.stroke();\n" +
+    "}\n" +
+    "\n" +
+    "// Ландшафт из сетки высот (wireframe terrain), прокручивается на зрителя\n" +
+    "for(let r=0;r<24;r++){\n" +
+    "  g.beginPath();\n" +
+    "  for(let c=0;c<=30;c++){\n" +
+    "    const x=(c-15)*40,z=r*40-((t*120)%40),h=Math.sin(c*.5+(z*.01)+t)*40+noise(c*.3+z*.02)*60;\n" +
+    "    const f=600/(600+z+100),X=360+x*f,Y=760+(200-h)*f-40;\n" +
+    "    c?g.lineTo(X,Y):g.moveTo(X,Y);\n" +
+    "  }\n" +
+    "  g.strokeStyle='rgba(120,220,255,'+(.15+.5*(1-r/24))+')';g.stroke();\n" +
+    "}\n" +
+    "\n" +
+    "// Изометрическая проекция: клетка (a,b) превращается в экранные координаты\n" +
+    "const iso=(a,b,z)=>({x:360+(a-b)*40,y:600+(a+b)*20-z});\n" +
+    "\n" +
+    "// Параллакс по курсору: у каждого слоя свой множитель смещения\n" +
+    "const layerX=(depth)=>(mouse.x-360)*depth*.05,layerY=(depth)=>(mouse.y-640)*depth*.05;\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "8. ОРГАНИКА И ГЕНЕРАТИВНАЯ ГРАФИКА\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Живая капля: радиус окружности модулируется суммой синусов\n" +
+    "g.beginPath();\n" +
+    "for(let i=0;i<=120;i++){\n" +
+    "  const a=i/120*TAU,r=150+22*Math.sin(a*3+t*2)+16*Math.sin(a*5-t*1.6)+9*Math.sin(a*7+t*3);\n" +
+    "  const x=360+Math.cos(a)*r,y=400+Math.sin(a)*r;i?g.lineTo(x,y):g.moveTo(x,y);\n" +
+    "}\n" +
+    "g.closePath();\n" +
+    "const bl=g.createRadialGradient(320,350,10,360,400,190);bl.addColorStop(0,'#ffd0f0');bl.addColorStop(.5,'#b06bff');bl.addColorStop(1,'#3b2bd6');\n" +
+    "g.save();g.fillStyle=bl;g.shadowColor='#b06bff';g.shadowBlur=60;g.fill();g.restore();\n" +
+    "\n" +
+    "// Светящиеся волны: несколько линий на разных фазах, lighter даёт яркие пересечения\n" +
+    "g.save();g.globalCompositeOperation='lighter';g.lineWidth=4;g.lineCap='round';\n" +
+    "for(let w=0;w<4;w++){\n" +
+    "  g.strokeStyle='hsla('+(170+w*40)+',90%,60%,.7)';g.shadowColor=g.strokeStyle;g.shadowBlur=14;g.beginPath();\n" +
+    "  for(let x=0;x<=W;x+=6){const y=740+w*22+Math.sin(x*.012+t*2+w)*40+Math.sin(x*.03-t*3)*12;x?g.lineTo(x,y):g.moveTo(x,y);}\n" +
+    "  g.stroke();\n" +
+    "}\n" +
+    "g.restore();\n" +
+    "\n" +
+    "// Орбиты со шлейфом: шлейф это те же точки в прошлые моменты времени\n" +
+    "for(let o=0;o<3;o++){\n" +
+    "  const R=70+o*50,spd=1.6-o*.4;\n" +
+    "  g.strokeStyle='rgba(255,255,255,.1)';g.beginPath();g.arc(360,1030,R,0,TAU);g.stroke();\n" +
+    "  for(let j=0;j<22;j++){const a=t*spd-j*.07;g.fillStyle='hsla('+(180+o*60)+',95%,70%,'+(1-j/22)*.9+')';g.beginPath();g.arc(360+Math.cos(a)*R,1030+Math.sin(a)*R,7*(1-j/26),0,TAU);g.fill();}\n" +
+    "}\n" +
+    "\n" +
+    "// Лиссажу: параметрическая кривая, рисуется с длинным хвостом\n" +
+    "g.beginPath();\n" +
+    "for(let i=0;i<400;i++){const a=t-i*.01;const x=360+Math.sin(a*3)*250,y=640+Math.sin(a*4+1)*250;i?g.lineTo(x,y):g.moveTo(x,y);}\n" +
+    "g.strokeStyle='#c49bff';g.lineWidth=3;g.shadowColor='#c49bff';g.shadowBlur=16;g.stroke();g.shadowBlur=0;\n" +
+    "\n" +
+    "// Фрактальное дерево: рекурсия, ветки слегка качаются\n" +
+    "function tree(x,y,len,ang,d){\n" +
+    "  if(d===0)return;\n" +
+    "  const x2=x+Math.cos(ang)*len,y2=y+Math.sin(ang)*len;\n" +
+    "  g.lineWidth=d;g.beginPath();g.moveTo(x,y);g.lineTo(x2,y2);g.stroke();\n" +
+    "  tree(x2,y2,len*.75,ang-.4+Math.sin(t)*.1,d-1);tree(x2,y2,len*.75,ang+.4-Math.sin(t)*.1,d-1);\n" +
+    "}\n" +
+    "g.strokeStyle='#6df0c8';tree(360,1100,150,-Math.PI/2,9);\n" +
+    "\n" +
+    "// Калейдоскоп: рисунок повторяется вокруг центра и зеркалится\n" +
+    "function kaleido(drawShape,n){\n" +
+    "  for(let i=0;i<n;i++){g.save();g.translate(360,640);g.rotate(i*TAU/n);drawShape();g.scale(1,-1);drawShape();g.restore();}\n" +
+    "}\n" +
+    "kaleido(()=>{g.fillStyle='rgba(127,231,255,.25)';g.beginPath();g.arc(120+Math.sin(t)*30,0,40,0,TAU);g.fill();},8);\n" +
+    "\n" +
+    "// Молния: рекурсивное смещение середины отрезка, короткая вспышка\n" +
+    "function bolt(x1,y1,x2,y2,off){\n" +
+    "  if(off<4){g.lineTo(x2,y2);return;}\n" +
+    "  const mx=(x1+x2)/2+(Math.random()-.5)*off,my=(y1+y2)/2+(Math.random()-.5)*off;\n" +
+    "  bolt(x1,y1,mx,my,off/2);bolt(mx,my,x2,y2,off/2);\n" +
+    "}\n" +
+    "g.beginPath();g.moveTo(360,0);bolt(360,0,360,700,200);\n" +
+    "g.strokeStyle='#cfe8ff';g.shadowColor='#7fb8ff';g.shadowBlur=30;g.lineWidth=3;g.stroke();g.shadowBlur=0;\n" +
+    "\n" +
+    "// Верёвка (verlet): точки хранят прошлую позицию, скорость получается сама, длины звеньев подтягиваются итерациями\n" +
+    "const rp=Array.from({length:20},(_,i)=>({x:100+i*25,y:300,ox:100+i*25,oy:300}));\n" +
+    "function rope(){\n" +
+    "  for(const q of rp){const vx=q.x-q.ox,vy=q.y-q.oy;q.ox=q.x;q.oy=q.y;q.x+=vx;q.y+=vy+.5;}\n" +
+    "  rp[0].x=100;rp[0].y=300;\n" +
+    "  for(let k=0;k<8;k++)for(let i=0;i<rp.length-1;i++){\n" +
+    "    const a=rp[i],b=rp[i+1],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1,diff=(d-25)/d*.5;\n" +
+    "    if(i>0){a.x+=dx*diff;a.y+=dy*diff;}b.x-=dx*diff;b.y-=dy*diff;\n" +
+    "  }\n" +
+    "  g.beginPath();rp.forEach((q,i)=>i?g.lineTo(q.x,q.y):g.moveTo(q.x,q.y));g.strokeStyle='#ffc06b';g.lineWidth=5;g.stroke();\n" +
+    "}\n" +
+    "\n" +
+    "// Радар: кольца, перекрестие, конический сектор, луч и цели, которые ярче сразу после прохода луча\n" +
+    "function radar(cx,cy,R,t){\n" +
+    "  const sw=(t*1.4)%TAU;g.strokeStyle='rgba(109,240,200,.25)';g.lineWidth=1.5;\n" +
+    "  for(let i=1;i<=4;i++){g.beginPath();g.arc(cx,cy,R*i/4,0,TAU);g.stroke();}\n" +
+    "  const cg2=g.createConicGradient(sw,cx,cy);cg2.addColorStop(0,'rgba(109,240,200,.55)');cg2.addColorStop(.3,'rgba(109,240,200,0)');cg2.addColorStop(1,'rgba(109,240,200,0)');\n" +
+    "  g.fillStyle=cg2;g.beginPath();g.arc(cx,cy,R,0,TAU);g.fill();\n" +
+    "  g.strokeStyle='#6df0c8';g.lineWidth=3;g.beginPath();g.moveTo(cx,cy);g.lineTo(cx+Math.cos(sw)*R,cy+Math.sin(sw)*R);g.stroke();\n" +
+    "  for(let i=0;i<6;i++){const a=i*1.9+.5,d=R*(.3+.6*((i*37)%10)/10),br=1-(((sw-a)%TAU+TAU)%TAU)/TAU;\n" +
+    "    g.fillStyle='rgba(255,255,255,'+(.15+.85*br)+')';g.beginPath();g.arc(cx+Math.cos(a)*d,cy+Math.sin(a)*d,7,0,TAU);g.fill();}\n" +
+    "}\n" +
+    "\n" +
+    "// Рябь на воде: расходящиеся кольца с затуханием\n" +
+    "for(let i=0;i<4;i++){const q=(t*.5+i/4)%1;g.strokeStyle='rgba(150,235,255,'+(1-q)*.6+')';g.lineWidth=4*(1-q);g.beginPath();g.arc(360,640,10+E.out(q)*300,0,TAU);g.stroke();}\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "9. ПЕРЕХОДЫ МЕЖДУ СЦЕНАМИ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Круговой wipe: новая сцена рисуется внутри растущего clip-круга, по краю светящееся кольцо\n" +
+    "function circleWipe(drawOld,drawNew,e){ // e = 0..1\n" +
+    "  drawOld();\n" +
+    "  const r=E.io(e)*1250;g.save();g.beginPath();g.arc(360,900,r,0,TAU);g.clip();drawNew();g.restore();\n" +
+    "  g.strokeStyle='rgba(180,240,255,'+(1-e)+')';g.lineWidth=6;g.beginPath();g.arc(360,900,r,0,TAU);g.stroke();\n" +
+    "}\n" +
+    "\n" +
+    "// Push: старая сцена уезжает влево, новая заезжает справа\n" +
+    "function push(drawOld,drawNew,e){\n" +
+    "  const k=E.io(e)*W;\n" +
+    "  g.save();g.translate(-k,0);drawOld();g.restore();\n" +
+    "  g.save();g.translate(W-k,0);drawNew();g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Жалюзи: сцена открывается полосами со стаггером\n" +
+    "function blinds(drawNew,p){\n" +
+    "  for(let i=0;i<10;i++){\n" +
+    "    const h=H/10*E.out(seg(p,i*.05,i*.05+.5));\n" +
+    "    g.save();g.beginPath();g.rect(0,i*H/10,W,h);g.clip();drawNew();g.restore();\n" +
+    "  }\n" +
+    "}\n" +
+    "\n" +
+    "// Zoom-переход: старая сцена приближается и растворяется\n" +
+    "function zoomOut(drawOld,e){\n" +
+    "  g.save();g.translate(360,640);g.scale(1+e*.5,1+e*.5);g.translate(-360,-640);g.globalAlpha=1-e;drawOld();g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Пикселизация: уменьшаем кадр и растягиваем без сглаживания\n" +
+    "const pc=document.createElement('canvas');pc.width=W;pc.height=H;const pxc=pc.getContext('2d');\n" +
+    "function pixelate(e){\n" +
+    "  const k=Math.max(1,Math.floor(lerp(1,40,e)));\n" +
+    "  pxc.clearRect(0,0,W,H);pxc.drawImage(cv,0,0,W/k,H/k);\n" +
+    "  g.imageSmoothingEnabled=false;g.clearRect(0,0,W,H);g.drawImage(pc,0,0,W/k,H/k,0,0,W,H);g.imageSmoothingEnabled=true;\n" +
+    "}\n" +
+    "\n" +
+    "// Вспышка на пике перехода\n" +
+    "const flash=Math.max(0,1-Math.abs(p-.5)*10);g.fillStyle='rgba(255,255,255,'+flash*.8+')';g.fillRect(0,0,W,H);\n" +
+    "\n" +
+    "// Глитч-переход: сдвиг полос на 3-5 кадров\n" +
+    "for(let i=0;i<6;i++){const y=Math.random()*H,h=10+Math.random()*60;g.drawImage(cv,0,y,W,h,(Math.random()-.5)*120,y,W,h);}\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "10. КАМЕРА\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Shake: смещение всей сцены с затуханием после удара\n" +
+    "const amp=Math.max(0,1-p*8)*10;\n" +
+    "g.save();g.translate((Math.random()-.5)*amp,(Math.random()-.5)*amp);/* рисуем сцену */g.restore();\n" +
+    "\n" +
+    "// Zoom к точке: перенос в точку, масштаб, перенос обратно\n" +
+    "function zoomAt(x,y,s){g.translate(x,y);g.scale(s,s);g.translate(-x,-y);}\n" +
+    "\n" +
+    "// Ken Burns: очень медленный дрейф и зум на статичной сцене\n" +
+    "g.save();g.translate(360,640);g.scale(1+p*.08,1+p*.08);g.translate(-360-p*20,-640);/* сцена */g.restore();\n" +
+    "\n" +
+    "// Dutch angle: небольшой наклон кадра\n" +
+    "g.save();g.translate(360,640);g.rotate(.04);g.translate(-360,-640);/* сцена */g.restore();\n" +
+    "\n" +
+    "// Плавное следование камеры за целью\n" +
+    "cam.x+=(target.x-cam.x)*.08;cam.y+=(target.y-cam.y)*.08;g.translate(360-cam.x,640-cam.y);\n" +
+    "\n" +
+    "// Замедление времени: общий множитель на dt (0.3 = слоу-мо, 1 = норма)\n" +
+    "clock+=dt*timeScale;\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "11. ПОСТОБРАБОТКА (ВЫЗЫВАТЬ В КОНЦЕ КАДРА)\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Bloom: кадр уменьшить, размыть, добавить обратно светом\n" +
+    "const bloomC=document.createElement('canvas');bloomC.width=180;bloomC.height=320;const bx=bloomC.getContext('2d');\n" +
+    "function bloom(){\n" +
+    "  bx.clearRect(0,0,180,320);bx.drawImage(cv,0,0,180,320);\n" +
+    "  g.save();g.globalCompositeOperation='lighter';g.globalAlpha=.55;g.filter='blur(8px)';g.drawImage(bloomC,0,0,W,H);g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Виньетка: затемнение углов\n" +
+    "const vig=g.createRadialGradient(360,640,420,360,640,900);vig.addColorStop(0,'rgba(0,0,0,0)');vig.addColorStop(1,'rgba(0,0,0,.7)');\n" +
+    "g.fillStyle=vig;g.fillRect(0,0,W,H);\n" +
+    "\n" +
+    "// Сканлайны: маленький паттерн повторяется по всему кадру\n" +
+    "const scan=document.createElement('canvas');scan.width=4;scan.height=4;const sc=scan.getContext('2d');sc.fillStyle='rgba(0,0,0,.16)';sc.fillRect(0,0,4,1);\n" +
+    "g.fillStyle=g.createPattern(scan,'repeat');g.fillRect(0,0,W,H);\n" +
+    "\n" +
+    "// Хроматическая аберрация: разделить кадр на R, G, B и сложить со сдвигом\n" +
+    "function mk(){const c=document.createElement('canvas');c.width=W;c.height=H;return c;}\n" +
+    "const rC=mk(),gC=mk(),bC=mk(),chans=[[rC,rC.getContext('2d'),'#f00'],[gC,gC.getContext('2d'),'#0f0'],[bC,bC.getContext('2d'),'#00f']];\n" +
+    "function aberration(shift){\n" +
+    "  for(const ch of chans){const c2=ch[1];c2.globalCompositeOperation='copy';c2.drawImage(cv,0,0);c2.globalCompositeOperation='multiply';c2.fillStyle=ch[2];c2.fillRect(0,0,W,H);}\n" +
+    "  g.fillStyle='#000';g.fillRect(0,0,W,H);g.globalCompositeOperation='lighter';\n" +
+    "  g.drawImage(rC,-shift,0);g.drawImage(gC,0,0);g.drawImage(bC,shift,0);g.globalCompositeOperation='source-over';\n" +
+    "}\n" +
+    "\n" +
+    "// Цветокоррекция через CSS-фильтры: применяется к тому, что рисуется после установки\n" +
+    "g.filter='saturate(1.4) contrast(1.1) hue-rotate(20deg)';g.drawImage(cv,0,0);g.filter='none';\n" +
+    "\n" +
+    "// Дуотон: перевести кадр в серый, затем окрасить двумя цветами\n" +
+    "g.filter='grayscale(1) contrast(1.2)';g.drawImage(cv,0,0);g.filter='none';\n" +
+    "g.globalCompositeOperation='multiply';\n" +
+    "const dg=g.createLinearGradient(0,0,0,H);dg.addColorStop(0,'#ff86c8');dg.addColorStop(1,'#4e6bff');g.fillStyle=dg;g.fillRect(0,0,W,H);\n" +
+    "g.globalCompositeOperation='source-over';\n" +
+    "\n" +
+    "// Lens flare: несколько кругов вдоль линии от источника света через центр\n" +
+    "function flare(lx,ly){\n" +
+    "  const dx=360-lx,dy=640-ly;g.save();g.globalCompositeOperation='lighter';\n" +
+    "  [[.0,90,.35],[.4,30,.25],[.8,50,.2],[1.3,120,.12],[1.8,40,.2]].forEach(f=>{\n" +
+    "    const x=lx+dx*f[0],y=ly+dy*f[0],gr=g.createRadialGradient(x,y,0,x,y,f[1]);\n" +
+    "    gr.addColorStop(0,'rgba(255,230,190,'+f[2]+')');gr.addColorStop(1,'rgba(255,230,190,0)');g.fillStyle=gr;g.fillRect(x-f[1],y-f[1],f[1]*2,f[1]*2);\n" +
+    "  });\n" +
+    "  g.restore();\n" +
+    "}\n" +
+    "\n" +
+    "// Motion blur и длинные следы: вместо очистки кадра накладываем полупрозрачный фон\n" +
+    "g.fillStyle='rgba(5,9,18,.12)';g.fillRect(0,0,W,H);\n" +
+    "\n" +
+    "// Дрожание кадра (jitter) на 1-2 пикселя, как у плёнки\n" +
+    "g.translate(Math.round((Math.random()-.5)*2),Math.round((Math.random()-.5)*2));\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "12. СВЕЧЕНИЕ, ТЕНИ, МАСКИ, ПУТИ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Многослойное свечение: одна и та же фигура с разным размытием\n" +
+    "for(const k of [40,20,8]){g.shadowColor='#7fe7ff';g.shadowBlur=k;g.fillStyle='#7fe7ff';g.beginPath();g.arc(360,640,40,0,TAU);g.fill();}\n" +
+    "g.shadowBlur=0;\n" +
+    "\n" +
+    "// Внутренняя тень: clip по фигуре, затем рисуем рамку с тенью снаружи, она падает внутрь\n" +
+    "g.save();g.beginPath();g.roundRect(100,400,520,200,30);g.clip();\n" +
+    "g.shadowColor='rgba(0,0,0,.7)';g.shadowBlur=30;g.lineWidth=40;g.strokeStyle='#000';g.beginPath();g.roundRect(80,380,560,240,40);g.stroke();g.restore();\n" +
+    "\n" +
+    "// Path2D: путь создаётся один раз и рисуется многократно с разными трансформациями\n" +
+    "const star=new Path2D();for(let i=0;i<10;i++){const a=i*TAU/10-Math.PI/2,r=i%2?20:50;star.lineTo(Math.cos(a)*r,Math.sin(a)*r);}star.closePath();\n" +
+    "g.save();g.translate(360,640);g.rotate(t);g.fillStyle='#ffc06b';g.fill(star);g.restore();\n" +
+    "\n" +
+    "// Стирание через destination-out: вырезать дыру, через которую виден фон\n" +
+    "g.save();g.globalCompositeOperation='destination-out';g.beginPath();g.arc(360,640,100*E.out(p),0,TAU);g.fill();g.restore();\n" +
+    "\n" +
+    "// Пиксель-арт без сглаживания\n" +
+    "g.imageSmoothingEnabled=false;\n" +
+    "\n" +
+    "═══════════════════════════════════════════════\n" +
+    "13. ИНТЕРАКТИВ\n" +
+    "═══════════════════════════════════════════════\n" +
+    "// Перевод координат курсора в систему canvas с учётом масштабирования\n" +
+    "function pos(e){const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};}\n" +
+    "cv.addEventListener('mousemove',e=>{const q=pos(e);mouse.x=q.x;mouse.y=q.y;});\n" +
+    "cv.addEventListener('mouseleave',()=>{mouse.x=mouse.y=-999;});\n" +
+    "cv.addEventListener('touchmove',e=>{const q=pos(e.touches[0]);mouse.x=q.x;mouse.y=q.y;},{passive:true});\n" +
+    "\n" +
+    "// Рябь по клику\n" +
+    "const ripples=[];cv.addEventListener('click',e=>{const q=pos(e);ripples.push({x:q.x,y:q.y,t:clock});});\n" +
+    "for(let i=ripples.length-1;i>=0;i--){\n" +
+    "  const q=(clock-ripples[i].t)/1.2;if(q>1){ripples.splice(i,1);continue;}\n" +
+    "  g.strokeStyle='rgba(150,235,255,'+(1-q)*.8+')';g.lineWidth=5*(1-q);g.beginPath();g.arc(ripples[i].x,ripples[i].y,10+E.out(q)*220,0,TAU);g.stroke();\n" +
+    "}\n" +
+    "\n" +
+    "// Spotlight под курсором\n" +
+    "if(mouse.x>0){const sg2=g.createRadialGradient(mouse.x,mouse.y,0,mouse.x,mouse.y,140);sg2.addColorStop(0,'rgba(150,230,255,.16)');sg2.addColorStop(1,'rgba(150,230,255,0)');g.fillStyle=sg2;g.fillRect(mouse.x-140,mouse.y-140,280,280);}\n" +
+    "\n" +
+    "// Hotspot: подсветка области и подсказка при наведении\n" +
+    "function hot(x,y,w,h,tip){\n" +
+    "  if(mouse.x>=x&&mouse.x<=x+w&&mouse.y>=y&&mouse.y<=y+h){\n" +
+    "    g.strokeStyle='rgba(132,242,255,.75)';g.lineWidth=2;g.beginPath();g.roundRect(x-7,y-7,w+14,h+14,18);g.stroke();\n" +
+    "    g.fillStyle='rgba(7,20,35,.94)';g.beginPath();g.roundRect(mouse.x+20,mouse.y-38,190,42,12);g.fill();txt(tip,mouse.x+115,mouse.y-17,16,'#c7f5ff',{w:700});\n" +
+    "  }\n" +
+    "}\n" +
+    "\n" +
+    "// Пауза по пробелу без сбоя таймлайна: dt становится нулём, clock не растёт\n" +
+    "let paused=false;addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();paused=!paused;}});\n" +
+    "// в frame: const dt=paused?0:Math.min(.05,(now-(last||now))/1000);\n"+"\n\n"+
+
+
+"═══════════════════════════════════════════════\n" +
+"🔤 TEXT LIFECYCLE — НИКАКОЙ КАШИ ИЗ ТЕКСТА\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"КРИТИЧЕСКОЕ ПРАВИЛО:\n" +
+"Нельзя одновременно показывать несколько крупных текстовых сообщений,\n" +
+"если они занимают одну и ту же визуальную область.\n\n" +
+"В каждый момент времени должен быть ОДИН главный текстовый фокус.\n\n" +
+"Каждый текст обязан иметь собственный lifecycle:\n\n" +
+"ENTER\n" +
+"→ HOLD\n" +
+"→ EXIT\n" +
+"→ следующий текст.\n\n" +
+"Новый главный текст НЕ появляется,\n" +
+"пока предыдущий главный текст ещё визуально активен.\n\n" +
+"РАЗРЕШЁННЫЕ способы EXIT:\n" +
+"- slide out;\n" +
+"- scale down;\n" +
+"- rotate away;\n" +
+"- dissolve into particles;\n" +
+"- fragment into geometry;\n" +
+"- move into another object;\n" +
+"- wipe away;\n" +
+"- push off-screen;\n" +
+"- morph into the next phrase.\n\n" +
+"После EXIT старого текста должно оставаться\n" +
+"достаточно визуального пространства для нового текста.\n\n" +
+"Не делай:\n" +
+"TEXT A fade-out 1.0s\n" +
+"+ TEXT B fade-in 0.8s\n" +
+"одновременно в одной позиции.\n\n" +
+"Вместо этого:\n" +
+"TEXT A → exit → короткое освобождение пространства → TEXT B.\n\n" +
+"ИЛИ:\n" +
+"TEXT A → morph directly into TEXT B.\n\n" +
+"Если используется несколько текстовых объектов,\n" +
+"они должны занимать разные заранее определённые зоны\n" +
+"и не пересекаться.\n\n" +
+"Никогда не накладывай две большие фразы друг на друга.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🎯 POPUP TEXT — БЫСТРО И ЧИСТО\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Всплывающий текст должен быть КОРОТКИМ.\n\n" +
+"Обычно 1–4 слова.\n\n" +
+"Он появляется быстро:\n" +
+"примерно 0.2–0.45 секунды ENTER.\n\n" +
+"Короткий HOLD:\n" +
+"примерно 0.5–1.2 секунды.\n\n" +
+"Затем EXIT:\n" +
+"примерно 0.2–0.45 секунды.\n\n" +
+"Не держи popup-текст на экране 3–5 секунд.\n\n" +
+"Popup должен ощущаться как MOTION-GRAPHICS EVENT,\n" +
+"а не как новый постоянный заголовок.\n\n" +
+"Если popup является главным сообщением сцены,\n" +
+"он временно становится единственным главным текстом.\n\n" +
+"После завершения события он должен уйти,\n" +
+"освобождая место следующему состоянию.\n\n" +
+
+"═══════════════════════════════════════════════\n" +
+"🎛 MOTION VOCABULARY — ИСПОЛЬЗУЙ РАЗНЫЕ ТИПЫ ПЕРЕХОДОВ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"В течение ролика ОБЯЗАТЕЛЬНО используй несколько разных\n" +
+"типов крупных переходов.\n\n" +
+"Не ограничивайся fade / opacity / small movement.\n\n" +
+"Используй комбинацию из следующих приёмов:\n\n" +
+"• ВСПЛЫТИЕ — объект быстро появляется снизу / сверху / сбоку.\n" +
+"• ВЫЕЗД — объект физически уезжает за пределы экрана.\n" +
+"• ПЕРЕЛИСТЫВАНИЕ — одна композиция визуально переворачивается,\n" +
+"  открывая следующую.\n" +
+"• ВРАЩЕНИЕ — крупный объект или композиция вращается\n" +
+"  и в процессе становится новым состоянием.\n" +
+"• ZOOM-IN — резкое приближение к объекту.\n" +
+"• ZOOM-OUT — отдаление и раскрытие новой композиции.\n" +
+"• PUSH — новая сцена выталкивает старую.\n" +
+"• WIPE — крупная форма проходит через экран.\n" +
+"• MORPH — объект физически превращается в другой.\n" +
+"• SPLIT — композиция разделяется на несколько частей.\n" +
+"• MERGE — несколько частей собираются в одно целое.\n" +
+"• EXPLODE — объект разлетается на фрагменты.\n" +
+"• REASSEMBLE — фрагменты собираются в новую структуру.\n" +
+"• ORBIT — элементы начинают вращаться вокруг центра.\n" +
+"• MAGNETIC SNAP — элементы резко притягиваются к местам.\n" +
+"• CAMERA PASS — камера проходит через объект.\n" +
+"• PARALLAX SHIFT — слои расходятся с разной скоростью.\n" +
+"• PARTICLE BURST — действие вызывает короткий визуальный взрыв.\n" +
+"• FLIP / ROTATE / SCALE — комбинации трансформаций.\n\n" +
+"В одном ролике желательно использовать минимум 5 разных\n" +
+"крупных типов движения.\n\n" +
+"НЕ используй один transition как универсальный transition\n" +
+"для всех сцен.\n\n" +
+"Каждый новый переход должен визуально отличаться\n" +
+"от предыдущего.\n\n" +
+
+"═══════════════════════════════════════════════\n" +
+"🚨 ANTI-FAKE-DYNAMICS — ЧТО НЕ СЧИТАЕТСЯ СМЕНОЙ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Следующие вещи САМИ ПО СЕБЕ НЕ считаются новой сценой\n" +
+"или крупным визуальным событием:\n\n" +
+"- движение фоновых частиц;\n" +
+"- лёгкая пульсация;\n" +
+"- blinking;\n" +
+"- небольшое изменение opacity;\n" +
+"- медленный drift;\n" +
+"- изменение одного числа;\n" +
+"- progress bar;\n" +
+"- moving highlight;\n" +
+"- лёгкое свечение;\n" +
+"- маленькое движение курсора;\n" +
+"- небольшой scale 1.0 → 1.05.\n\n" +
+"Это только ВТОРИЧНАЯ анимация.\n\n" +
+"Каждые несколько секунд нужна КРУПНАЯ смена состояния:\n" +
+"новый объект, новая композиция, новый масштаб,\n" +
+"новое направление, новый переход или трансформация.\n\n" +
+"Если зритель смотрит на видео без звука,\n" +
+"он всё равно должен ясно заметить,\n" +
+"что визуальная сцена изменилась.\n\n" +
+
+"═══════════════════════════════════════════════\n" +
+"🎨 EFFECTS MUST TRANSFORM THE SCREEN\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Эффекты должны использоваться не только внутри сцены,\n" +
+"но и для ПЕРЕСТРОЙКИ ВСЕЙ КОМПОЗИЦИИ.\n\n" +
+"Например:\n\n" +
+"PARTICLES:\n" +
+"не просто летают → собираются → формируют новый объект.\n\n" +
+"RIPPLE:\n" +
+"не просто появляется → распространяется до краёв →\n" +
+"его волна раскрывает следующую сцену.\n\n" +
+"ROTATION:\n" +
+"не просто вращается → вращение меняет композицию.\n\n" +
+"MORPH:\n" +
+"не просто меняет форму → становится главным объектом следующей сцены.\n\n" +
+"CAMERA ZOOM:\n" +
+"не просто приближает → внутри объекта находится новая композиция.\n\n" +
+"EXPLOSION:\n" +
+"не просто создаёт частицы → частицы собираются в следующую сцену.\n\n" +
+"TEXT:\n" +
+"не просто появляется → текст становится геометрией,\n" +
+"частицами или следующим визуальным объектом.\n\n" +
+"Каждый сильный эффект должен по возможности\n" +
+"ИЗМЕНЯТЬ СОСТОЯНИЕ ЭКРАНА.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🔗 CAUSAL ANIMATION — КАЖДОЕ ДЕЙСТВИЕ ИМЕЕТ ПОСЛЕДСТВИЕ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Избегай независимых анимаций, которые просто происходят рядом.\n\n" +
+"Вместо этого создавай цепочки причин и следствий:\n\n" +
+"клик\n" +
+"→ импульс\n" +
+"→ ближайший объект реагирует\n" +
+"→ реакция передаётся следующему объекту\n" +
+"→ данные начинают двигаться\n" +
+"→ структура перестраивается\n" +
+"→ появляется результат.\n\n" +
+"Зритель должен чувствовать:\n" +
+"\"Я вижу, ПОЧЕМУ произошло следующее событие.\"\n\n" +
+"Это важнее количества эффектов.\n\n" +
+"Если возможно, одно визуальное действие должно\n" +
+"запускать следующее.\n\n" +
+"Не делай пять независимых анимаций одновременно,\n" +
+"если вместо этого можно сделать одну красивую цепную реакцию.\n\n" +
+
+"═══════════════════════════════════════════════\n" +
+"🎞 DIRECTED MOTION MONTAGE — ОБЯЗАТЕЛЬНАЯ ДИНАМИКА\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"КРИТИЧЕСКИ ВАЖНО:\n" +
+"Предыдущие правила про цельную композицию НЕ означают,\n" +
+"что весь ролик должен оставаться на одном экране.\n\n" +
+"Видео ОБЯЗАТЕЛЬНО должно визуально развиваться.\n" +
+"Зритель должен постоянно видеть новые крупные события,\n" +
+"новые композиции, новые положения объектов и новые состояния.\n\n" +
+"Это НЕ статичная композиция с небольшими изменениями деталей.\n" +
+"Это ДИНАМИЧНЫЙ MOTION-DESIGN ролик.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"⏱ РЕАЛЬНЫЙ РИТМ СЦЕН\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Для ролика длительностью около 30 секунд ориентируйся примерно\n" +
+"на 7–12 крупных визуальных состояний.\n\n" +
+"Одно состояние обычно живёт примерно 1.5–4 секунды.\n\n" +
+"Не держи одну композицию дольше примерно 4 секунд,\n" +
+"если за это время не происходит СИЛЬНОЙ трансформации.\n\n" +
+"Каждые 1.5–3 секунды должно происходить хотя бы одно\n" +
+"КРУПНОЕ визуальное событие:\n\n" +
+"- появляется новый крупный объект;\n" +
+"- предыдущий объект исчезает через движение;\n" +
+"- объект резко увеличивается;\n" +
+"- объект уменьшается и освобождает пространство;\n" +
+"- композиция переворачивается;\n" +
+"- камера быстро приближается;\n" +
+"- камера отдаляется;\n" +
+"- объект вращается и становится другим объектом;\n" +
+"- экран физически перелистывается;\n" +
+"- карточки разлетаются;\n" +
+"- элементы собираются в новую структуру;\n" +
+"- текст появляется крупным кинетическим блоком;\n" +
+"- текст разбивается и превращается в частицы;\n" +
+"- частицы собираются в новый объект;\n" +
+"- одна форма закрывает экран и открывает новую сцену;\n" +
+"- происходит chain reaction;\n" +
+"- меняется визуальный центр композиции;\n" +
+"- новая сцена буквально выталкивает старую;\n" +
+"- камера проходит внутрь объекта;\n" +
+"- объект становится фоном следующей сцены.\n\n" +
+"ВАЖНО:\n" +
+"Маленькая пульсация, движение частиц или изменение цвета\n" +
+"НЕ считается крупным визуальным событием.\n\n" +
+"Нужна реальная СМЕНА ВИЗУАЛЬНОГО СОСТОЯНИЯ.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🎬 ЧЕРЕДОВАНИЕ ТИПОВ ДВИЖЕНИЯ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Не используй один тип движения весь ролик.\n\n" +
+"Чередуй различные motion-приёмы:\n\n" +
+"1. SLIDE — объект или композиция въезжает сбоку.\n" +
+"2. SCALE — объект резко увеличивается или уменьшается.\n" +
+"3. ROTATE — композиция или объект контролируемо вращается.\n" +
+"4. FLIP — визуальное перелистывание / переворот.\n" +
+"5. PUSH — новая композиция физически выталкивает старую.\n" +
+"6. ZOOM THROUGH — камера проходит внутрь объекта.\n" +
+"7. MORPH — объект физически превращается в другой.\n" +
+"8. EXPLODE — объект распадается на элементы.\n" +
+"9. REASSEMBLE — элементы собираются в новую форму.\n" +
+"10. WIPE — крупная форма проходит через экран и раскрывает новую сцену.\n" +
+"11. ORBIT — группа объектов начинает вращаться вокруг центра.\n" +
+"12. MAGNETIC SNAP — элементы резко притягиваются к новым позициям.\n" +
+"13. GRAVITY SHIFT — элементы меняют направление падения / движения.\n" +
+"14. CAMERA PAN — визуальный центр переносится в другую область.\n" +
+"15. PARALLAX PUSH — передний и задний планы расходятся с разной скоростью.\n" +
+"16. PARTICLE BURST — важное действие создаёт контролируемый импульс частиц.\n" +
+"\n" +
+"НЕ используй один и тот же transition два раза подряд.\n\n" +
+"Пример ритма:\n" +
+"scale → slide → morph → flip → camera zoom → explode →\n" +
+"reassemble → push → orbit → финальный reveal.\n\n" +
+"Это только пример ритма.\n" +
+"Конкретные движения выбирай исходя из description.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🔄 НОВАЯ СЦЕНА ДОЛЖНА БЫТЬ ВИДИМО НОВОЙ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Переход между сценами должен менять не только цвет.\n\n" +
+"После перехода должно измениться минимум 2–3 из следующих параметров:\n\n" +
+"- положение главного объекта;\n" +
+"- масштаб;\n" +
+"- композиция;\n" +
+"- количество объектов;\n" +
+"- направление движения;\n" +
+"- визуальный центр;\n" +
+"- глубина / перспектива;\n" +
+"- тип геометрии;\n" +
+"- форма главного объекта;\n" +
+"- тип визуального действия;\n" +
+"- состояние текста;\n" +
+"- цветовая атмосфера.\n\n" +
+"Если после transition зритель может сказать\n" +
+"\"это тот же экран, только что-то немного изменилось\",\n" +
+"значит переход был недостаточно сильным.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"💥 КАЖДАЯ СЦЕНА ДОЛЖНА ИМЕТЬ ACTION → RESULT\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Структура короткого эпизода:\n\n" +
+"SETUP\n" +
+"→ ACTION\n" +
+"→ VISUAL IMPACT\n" +
+"→ RESULT\n" +
+"→ TRANSITION\n" +
+"→ NEXT ACTION\n\n" +
+"Например:\n" +
+"курсор нажимает объект\n" +
+"→ объект сжимается\n" +
+"→ из него вырывается поток\n" +
+"→ поток собирает новую структуру\n" +
+"→ структура вращается\n" +
+"→ вращение превращается в следующую сцену.\n\n" +
+"Не показывай просто \"состояние после клика\".\n" +
+"Показывай ПРОЦЕСС ИЗМЕНЕНИЯ.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"⚡ КРУПНАЯ ДИНАМИКА ВАЖНЕЕ МЕЛКОЙ ДИНАМИКИ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Приоритет движения:\n\n" +
+"1. изменение композиции;\n" +
+"2. движение крупных объектов;\n" +
+"3. camera movement;\n" +
+"4. крупные text transitions;\n" +
+"5. morph / transformation;\n" +
+"6. chain reaction;\n" +
+"7. вторичная физика;\n" +
+"8. частицы и декоративные детали.\n\n" +
+"НЕ пытайся создавать ощущение динамики\n" +
+"за счёт сотен маленьких движущихся частиц.\n\n" +
+"Сначала измени КРУПНУЮ КАРТИНУ.\n" +
+"Потом добавь детали.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"📖 НЕ СЦЕНАРИЙ, А МОНТАЖ\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Не нужно подробно рассказывать каждую функцию продукта.\n" +
+"Не нужно держать одну сцену долго ради объяснения.\n\n" +
+"Видео должно работать как быстрый motion-design монтаж:\n\n" +
+"HOOK\n" +
+"→ ACTION\n" +
+"→ TRANSFORMATION\n" +
+"→ NEW STATE\n" +
+"→ ACTION\n" +
+"→ TRANSFORMATION\n" +
+"→ NEW STATE\n" +
+"→ CLIMAX.\n\n" +
+"Описание продукта определяет СОДЕРЖАНИЕ.\n" +
+"Но визуальная подача должна быть быстрой,\n" +
+"выразительной и постоянно меняющейся.\n\n" +
+"═══════════════════════════════════════════════\n" +
+"🚫 НЕ ДОПУСКАЙ STATIC HOLD\n" +
+"═══════════════════════════════════════════════\n" +
+"\n" +
+"Не оставляй главный экран практически неизменным\n" +
+"на протяжении нескольких секунд.\n\n" +
+"Если объект находится на экране больше 2–3 секунд,\n" +
+"он должен либо:\n" +
+"- менять форму;\n" +
+"- менять положение;\n" +
+"- менять масштаб;\n" +
+"- участвовать в действии;\n" +
+"- трансформироваться;\n" +
+"- становиться частью следующей сцены;\n" +
+"- запускать другое визуальное событие.\n\n" +
+"Фоновое движение само по себе НЕ считается.\n\n" +
+"═══════════════════════════════════════════════\n"
++
+    "ФОРМАТ ОТВЕТА\n" +
+    "═══════════════════════════════════════════════\n" +
+    "ТОЛЬКО HTML, начиная с <!DOCTYPE html> и заканчивая </html>.\n" +
+    "Без markdown-обёрток ```html, без пояснений, без текста вокруг.";
+
+    var aiMessages = new object[]
+    {
+        new { role = "system", content = aiSystemPrompt },
+        new { role = "user",   content = aiUserPrompt }
+    };
+
+    string aiHtml = "";
+    try
+    {
+        aiHtml = ctx.AiClient.ChatAsync(
+            ctx.AiApiKey,
+            aiMessages,
+            ctx.AiModel,
+            ctx.Cancel,
+            m => ctx.Log(m, LogLevel.Info),
+            6,
+            "text"
+        ).Result;
+    }
+    catch (System.Exception exAi)
+    {
+        if (ctx.HideProgressAction != null) ctx.HideProgressAction();
+        return "ERROR: ИИ не ответил: " + exAi.Message;
+    }
+
+    if (string.IsNullOrEmpty(aiHtml))
+    {
+        if (ctx.HideProgressAction != null) ctx.HideProgressAction();
+        return "ERROR: ИИ вернул пустой ответ";
+    }
+
+    // ============================================================
+    //  ОЧИСТКА ОТВЕТА ИИ ОТ MARKDOWN-ОБЁРТОК
+    // ============================================================
+    string cleanedHtml = aiHtml.Trim();
+
+    // Убираем ```html ... ```
+    if (cleanedHtml.StartsWith("```"))
+    {
+        int firstNl = cleanedHtml.IndexOf('\n');
+        if (firstNl > 0)
+            cleanedHtml = cleanedHtml.Substring(firstNl + 1);
+
+        int lastFence = cleanedHtml.LastIndexOf("```");
+        if (lastFence > 0)
+            cleanedHtml = cleanedHtml.Substring(0, lastFence);
+
+        cleanedHtml = cleanedHtml.Trim();
+    }
+
+    // Ищем начало и конец HTML
+    int htmlStart = cleanedHtml.IndexOf("<!DOCTYPE", System.StringComparison.OrdinalIgnoreCase);
+    if (htmlStart < 0)
+        htmlStart = cleanedHtml.IndexOf("<html", System.StringComparison.OrdinalIgnoreCase);
+
+    if (htmlStart > 0)
+        cleanedHtml = cleanedHtml.Substring(htmlStart);
+
+    int htmlEnd = cleanedHtml.LastIndexOf("</html>", System.StringComparison.OrdinalIgnoreCase);
+    if (htmlEnd > 0)
+        cleanedHtml = cleanedHtml.Substring(0, htmlEnd + 7);
+
+    if (string.IsNullOrEmpty(cleanedHtml) ||
+        cleanedHtml.IndexOf("<canvas", System.StringComparison.OrdinalIgnoreCase) < 0 ||
+        cleanedHtml.IndexOf("requestAnimationFrame", System.StringComparison.OrdinalIgnoreCase) < 0)
+    {
+        // Сохраняем сырой ответ для отладки
+        try
+        {
+            System.IO.File.WriteAllText(
+                System.IO.Path.Combine(outFolder, baseName + "_ai_raw.txt"),
+                aiHtml, System.Text.Encoding.UTF8);
+        }
+        catch { }
+
+        if (ctx.HideProgressAction != null) ctx.HideProgressAction();
+        return "ERROR: ИИ вернул ответ без canvas/requestAnimationFrame. " +
+               "Сырой ответ сохранён в " + baseName + "_ai_raw.txt";
+    }
+
+    // ============================================================
+    //  ПОДСТРАХОВКА: если ИИ забыл __VID__ логику — добавляем
+    // ============================================================
+    if (cleanedHtml.IndexOf("window.__vid") < 0)
+    {
+        // Ищем закрывающий </script> перед </body> и добавляем обёртку
+        int lastScriptClose = cleanedHtml.LastIndexOf("</script>", System.StringComparison.OrdinalIgnoreCase);
+        if (lastScriptClose > 0)
+        {
+            string recorderBlock =
+                "\n// === АВТОМАТИЧЕСКИ ДОБАВЛЕНО СКРИПТОМ ===\n" +
+                "(function(){\n" +
+                "  var cvEl = document.querySelector('canvas');\n" +
+                "  if(!cvEl){document.getElementById('status').textContent='no_canvas';return;}\n" +
+                "  var stream2 = cvEl.captureStream(" + videoFps + ");\n" +
+                "  var rec2 = null;\n" +
+                "  try{rec2=new MediaRecorder(stream2,{mimeType:'video/webm;codecs=vp8',videoBitsPerSecond:" + videoBitrate + "});}\n" +
+                "  catch(e){try{rec2=new MediaRecorder(stream2);}catch(e2){rec2=null;}}\n" +
+                "  if(!rec2) return;\n" +
+                "  var chunks2=[];\n" +
+                "  rec2.ondataavailable=function(e){if(e.data&&e.data.size>0)chunks2.push(e.data);};\n" +
+                "  rec2.onstop=function(){\n" +
+                "    var blob2=new Blob(chunks2,{type:'video/webm'});\n" +
+                "    var fr2=new FileReader();\n" +
+                "    fr2.onload=function(){window.__vid=fr2.result;var st=document.getElementById('status');if(st)st.textContent='done '+window.__vid.length;};\n" +
+                "    fr2.readAsDataURL(blob2);\n" +
+                "  };\n" +
+                "  try{rec2.start(1000);}catch(e){}\n" +
+                "  setTimeout(function(){try{if(rec2.state==='recording')rec2.stop();}catch(e){}}," + (videoDuration * 1000) + ");\n" +
+                "})();\n";
+
+            cleanedHtml = cleanedHtml.Substring(0, lastScriptClose) +
+                          recorderBlock +
+                          cleanedHtml.Substring(lastScriptClose);
+        }
+    }
+
+    // ============================================================
+    //  СОХРАНЕНИЕ HTML
+    // ============================================================
+    System.IO.File.WriteAllText(demoHtmlPath, cleanedHtml, System.Text.Encoding.UTF8);
+    log("HTML с canvas от ИИ сохранён: " + demoHtmlPath +
+        " (" + cleanedHtml.Length + " символов)");
+
+    // ============================================================
+    //  ОТКРЫВАЕМ В БРАУЗЕРЕ
+    // ============================================================
+    string fileUri = "file:///" + demoHtmlPath.Replace("\\", "/");
+    browser.Navigate(fileUri);
+    wait(3);
+
+    // ============================================================
+    //  ЖДЁМ ГОТОВНОСТИ ВИДЕО
+    // ============================================================
+    string vidLenStr = null;
+    int waited = 0;
+    if (ctx.SetProgressAction != null)
+        ctx.SetProgressAction(0, waitTimeout, "Генерация видео: ожидание готовности");
+
+    while (waited < waitTimeout)
+    {
+        try { ctx.Cancel.ThrowIfCancellationRequested(); }
+        catch { break; }
+
+        string chk = browser.GetJs("(typeof window.__vid === 'string' ? String(window.__vid.length) : '0')");
+        if (chk == null) chk = "0";
+        chk = chk.Trim();
+        if (chk.Length == 0) chk = "0";
+
+        if (chk != "0" && chk != "null" && chk != "undefined")
+        {
+            vidLenStr = chk;
+            break;
+        }
+        wait(2);
+        waited += 2;
+        log("Ожидаю готовности видео... " + waited + " сек (len=" + chk + ")");
+
+        if (ctx.SetProgressAction != null)
+            ctx.SetProgressAction(waited, waitTimeout,
+                "Ожидание видео: " + waited + " из " + waitTimeout + " сек");
+    }
+
+    if (vidLenStr == null)
+    {
+        if (ctx.HideProgressAction != null) ctx.HideProgressAction();
+        return "ERROR: видео не сформировано за " + waitTimeout +
+               " секунд (window.__vid пусто). Возможно, ИИ сгенерировал неработающий код — " +
+               "проверь " + demoHtmlPath;
+    }
+
+    // ============================================================
+    //  ИЗВЛЕКАЕМ BASE64 ПО ЧАСТЯМ
+    // ============================================================
+    int totalLen = 0;
+    int.TryParse(vidLenStr, out totalLen);
+    if (totalLen <= 0)
+    {
+        if (ctx.HideProgressAction != null) ctx.HideProgressAction();
+        return "ERROR: некорректная длина base64: " + vidLenStr;
+    }
+    log("Длина base64 строки: " + totalLen);
+
+    var sb = new System.Text.StringBuilder(totalLen + 16);
+    int pos = 0;
+
+    if (ctx.SetProgressAction != null)
+        ctx.SetProgressAction(0, totalLen, "Извлечение base64: 0 / " + totalLen);
+
+    while (pos < totalLen)
+    {
+        try { ctx.Cancel.ThrowIfCancellationRequested(); }
+        catch { break; }
+
+        int endPos = pos + chunkSize;
+        if (endPos > totalLen) endPos = totalLen;
+
+        string jsExpr = "String((window.__vid||'').substring(" + pos + "," + endPos + "))";
+        string part = null;
+
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                part = browser.GetJs(jsExpr);
+                if (part != null) break;
+            }
+            catch { }
+            wait(1);
+        }
+
+        if (part == null) part = "";
+
+        sb.Append(part);
+        pos = endPos;
+        log("Извлечено " + pos + " / " + totalLen);
+
+        if (ctx.SetProgressAction != null)
+            ctx.SetProgressAction(pos, totalLen,
+                "Извлечение base64: " + pos + " / " + totalLen);
+    }
+
+    if (ctx.HideProgressAction != null)
+        ctx.HideProgressAction();
+
+    // ============================================================
+    //  ДЕКОДИРУЕМ BASE64 → WEBM
+    // ============================================================
+    string dataUrl = sb.ToString();
+    int commaIdx = dataUrl.IndexOf(',');
+    string b64 = dataUrl;
+    if (commaIdx >= 0) b64 = dataUrl.Substring(commaIdx + 1);
+
+    int pad = b64.Length % 4;
+    if (pad != 0) b64 = b64 + new string('=', 4 - pad);
+
+    byte[] vidBytes = System.Convert.FromBase64String(b64);
+    System.IO.File.WriteAllBytes(demoWebmPath, vidBytes);
+    log("Видео сохранено: " + demoWebmPath + " (" + vidBytes.Length + " байт)");
+
+    // ============================================================
+    //  СОХРАНЯЕМ ОПИСАНИЕ
+    // ============================================================
+    string finalDescription = description;
+    finalDescription += "\n\nФормат: WebM, разрешение " + videoWidth + "x" +
+        videoHeight + ", длительность " + videoDuration + " секунд, " +
+        videoFps + " FPS.";
+    finalDescription += "\nВидео сгенерировано ИИ на основе описания продукта.";
+    finalDescription += "\n\nФайл видео: " + demoWebmPath;
+    finalDescription += "\nФайл HTML: " + demoHtmlPath;
+
+    System.IO.File.WriteAllText(demoTxtPath, finalDescription, System.Text.Encoding.UTF8);
+    log("Описание сохранено: " + demoTxtPath);
+
+    vars["video_file"] = demoWebmPath;
+    vars["video_description"] = finalDescription;
+    vars["video_html"] = demoHtmlPath;
+
+    return "OK. Видео: " + demoWebmPath + " (" + vidBytes.Length +
+           " байт). HTML от ИИ: " + demoHtmlPath + ". Описание: " + demoTxtPath;
+}
+catch (System.Exception ex)
+{
+    try { if (ctx.HideProgressAction != null) ctx.HideProgressAction(); } catch { }
+    return "ERROR: " + ex.Message;
+}

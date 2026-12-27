@@ -1,0 +1,443 @@
+﻿// ============================================================
+//  НАСТРОЙКИ
+// ============================================================
+string sourceFile = vars.ContainsKey("source_file")
+    ? vars["source_file"] : "";
+
+string sentFile = vars.ContainsKey("sent_file")
+    ? vars["sent_file"] : "";
+
+string composeUrl = vars.ContainsKey("compose_url")
+    ? vars["compose_url"] : "";
+
+string subjectTemplate = vars.ContainsKey("mail_subject")
+    ? vars["mail_subject"] : "";
+
+string bodyTemplate = vars.ContainsKey("mail_body")
+    ? vars["mail_body"] : "";
+
+int targetCount = 10;
+if (vars.ContainsKey("max_send"))
+    int.TryParse(vars["max_send"], out targetCount);
+if (targetCount <= 0) targetCount = 10;
+
+if (string.IsNullOrEmpty(sourceFile))
+    return "ERROR: не указан source_file";
+
+if (string.IsNullOrEmpty(sentFile))
+    return "ERROR: не указан sent_file";
+
+if (string.IsNullOrEmpty(composeUrl))
+    return "ERROR: не указан compose_url";
+
+if (string.IsNullOrEmpty(subjectTemplate))
+    return "ERROR: не задан mail_subject";
+
+if (string.IsNullOrEmpty(bodyTemplate))
+    return "ERROR: не задан mail_body";
+
+log("=== СТАРТ РАССЫЛКИ ПИСЕМ ===");
+
+// ============================================================
+//  ПРОВЕРКА ДЕЛЕГАТОВ БРАУЗЕРА
+// ============================================================
+if (ctx.StartBrowserAction == null)
+{
+    log("ОШИБКА: ctx.StartBrowserAction не установлен");
+    return "ERROR: StartBrowserAction не установлен";
+}
+
+// ============================================================
+//  ЧТЕНИЕ АДРЕСОВ
+// ============================================================
+var allAddresses = new System.Collections.Generic.List<string>();
+if (System.IO.File.Exists(sourceFile))
+{
+    string[] srcLines = System.IO.File.ReadAllLines(sourceFile, System.Text.Encoding.UTF8);
+    foreach (string srcLine in srcLines)
+    {
+        string cleaned = srcLine.Trim();
+        if (cleaned.Length > 0 && cleaned.Contains("@"))
+            allAddresses.Add(cleaned);
+    }
+}
+else
+{
+    log("Файл с адресами не найден: " + sourceFile);
+}
+
+var sentSet = new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+if (System.IO.File.Exists(sentFile))
+{
+    string[] sentLines = System.IO.File.ReadAllLines(sentFile, System.Text.Encoding.UTF8);
+    foreach (string sentLine in sentLines)
+    {
+        string cleanedSent = sentLine.Trim();
+        if (cleanedSent.Length > 0)
+            sentSet.Add(cleanedSent);
+    }
+}
+
+var pendingList = new System.Collections.Generic.List<string>();
+foreach (string addr in allAddresses)
+{
+    if (!sentSet.Contains(addr))
+        pendingList.Add(addr);
+}
+
+log("Всего адресов: " + allAddresses.Count +
+    ", уже отправлено: " + sentSet.Count +
+    ", к отправке: " + pendingList.Count);
+
+if (pendingList.Count < targetCount)
+    targetCount = pendingList.Count;
+
+if (targetCount == 0)
+{
+    if (ctx.HideProgressAction != null)
+        ctx.HideProgressAction.Invoke();
+    return "Нет адресов для отправки";
+}
+
+log("План отправки: " + targetCount + " писем");
+
+// ============================================================
+//  ЗАПУСК БРАУЗЕРА (один раз в начале)
+// ============================================================
+if (browser == null || !browser.IsBrowserAlive)
+{
+    log("Браузер не отвечает. Перезапуск...");
+
+    try { ctx.CloseBrowserAction.Invoke(); } catch { }
+    wait(3);
+
+    browser = null;
+
+    ctx.StartBrowserAction.Invoke();
+    wait(8);
+
+    browser = ctx.Session;
+
+    if (browser == null || !browser.IsBrowserAlive)
+    {
+        log("Браузер ещё не готов, ждём ещё 5 сек...");
+        wait(5);
+        browser = ctx.Session;
+    }
+
+    if (browser == null || !browser.IsBrowserAlive)
+        return "ERROR: не удалось перезапустить браузер";
+
+    browser.Navigate(composeUrl);
+    wait(4);
+}
+
+log("Браузер готов: " + browser.Url);
+
+// ============================================================
+//  ОСНОВНОЙ ЦИКЛ
+// ============================================================
+var rnd = new System.Random();
+int sentCount = 0;
+int errorCount = 0;
+int processed = 0;
+
+for (int idx = 0; idx < pendingList.Count && sentCount < targetCount; idx++)
+{
+    try { ctx.Cancel.ThrowIfCancellationRequested(); }
+    catch { break; }
+
+    string recipient = pendingList[idx];
+
+    // Проверка и перезапуск браузера
+    if (browser == null || !browser.IsBrowserAlive)
+    {
+        try { ctx.CloseBrowserAction.Invoke(); } catch { }
+        wait(3);
+        ctx.StartBrowserAction.Invoke();
+        wait(5);
+        browser = ctx.Session;
+        if (browser == null || !browser.IsBrowserAlive)
+            return "ERROR: не удалось перезапустить браузер";
+        browser.Navigate(composeUrl);
+        wait(4);
+    }
+
+    processed++;
+
+    // Перезапуск после каждых 10 писем
+    if (processed > 1 && (processed - 1) % 10 == 0)
+    {
+        log("Перезапуск браузера после 10 писем...");
+
+        try { ctx.CloseBrowserAction.Invoke(); } catch { }
+        wait(3);
+
+        browser = null;
+
+        ctx.StartBrowserAction.Invoke();
+        wait(8);
+
+        browser = ctx.Session;
+
+        if (browser == null || !browser.IsBrowserAlive)
+        {
+            log("Браузер ещё не готов, ждём ещё 5 сек...");
+            wait(5);
+            browser = ctx.Session;
+        }
+
+        if (browser == null || !browser.IsBrowserAlive)
+            return "ERROR: не удалось перезапустить браузер";
+
+        browser.Navigate(composeUrl);
+        wait(4);
+    }
+
+    try
+    {
+        // Прогресс-бар: сколько отправлено / с ошибками
+        if (ctx.SetProgressAction != null)
+        {
+            string progressLabel =
+                "Отправлено: " + sentCount +
+                " / Ошибок: " + errorCount +
+                " / Всего: " + targetCount +
+                " — " + recipient;
+
+            ctx.SetProgressAction.Invoke(
+                processed - 1, targetCount, progressLabel);
+        }
+
+        // Открываем форму заново для каждого письма
+        browser.Navigate(composeUrl);
+        wait(3);
+
+        // Уникализация текста через SpinTax
+        string subjectText = SpinTaxHelper.Spin(subjectTemplate);
+        string bodyText = SpinTaxHelper.Spin(bodyTemplate);
+
+        string escRecipient = recipient
+            .Replace("\\", "\\\\")
+            .Replace("'", "\\'");
+
+        string escSubject = subjectText
+            .Replace("\\", "\\\\")
+            .Replace("'", "\\'")
+            .Replace("\r", "")
+            .Replace("\n", " ");
+
+        string escBody = bodyText
+            .Replace("\\", "\\\\")
+            .Replace("'", "\\'")
+            .Replace("\r", "")
+            .Replace("\n", "\\n");
+
+        // ============================================================
+        //  ПОЛЕ "КОМУ"
+        // ============================================================
+        var elTo = browser.FindByCss("input[name='to']");
+        if (elTo != null)
+            browser.ClickElWait(elTo, false);
+        wait(1);
+
+        string setToJs =
+            "(function(){var el=document.querySelector('input[name=\"to\"]'); " +
+            "if(!el) return 'no_to'; el.focus(); el.value='" + escRecipient + "'; " +
+            "el.dispatchEvent(new Event('input',{bubbles:true})); " +
+            "el.dispatchEvent(new Event('change',{bubbles:true})); " +
+            "el.blur(); return 'ok';})()";
+
+        browser.GetJs(setToJs);
+        wait(1);
+
+        // ============================================================
+        //  ПОЛЕ "ТЕМА"
+        // ============================================================
+        var elSubj = browser.FindByCss("input[name='subj']");
+        if (elSubj != null)
+            browser.ClickElWait(elSubj, false);
+        wait(1);
+
+        string setSubjJs =
+            "(function(){var el=document.querySelector('input[name=\"subj\"]'); " +
+            "if(!el) return 'no_subj'; el.focus(); el.value='" + escSubject + "'; " +
+            "el.dispatchEvent(new Event('input',{bubbles:true})); " +
+            "el.dispatchEvent(new Event('change',{bubbles:true})); " +
+            "el.blur(); return 'ok';})()";
+
+        browser.GetJs(setSubjJs);
+        wait(1);
+
+        // ============================================================
+        //  ПОЛЕ "ТЕКСТ ПИСЬМА"
+        // ============================================================
+        var elBody = browser.FindByCss("textarea#compose-send, textarea[name='send']");
+        if (elBody != null)
+            browser.ClickElWait(elBody, false);
+        wait(1);
+
+        string setBodyJs =
+            "(function(){var el=document.querySelector('textarea#compose-send, textarea[name=\"send\"]'); " +
+            "if(!el) return 'no_body'; el.focus(); el.value='" + escBody + "'; " +
+            "el.dispatchEvent(new Event('input',{bubbles:true})); " +
+            "el.dispatchEvent(new Event('change',{bubbles:true})); " +
+            "el.blur(); return 'ok';})()";
+
+        browser.GetJs(setBodyJs);
+        wait(1);
+
+        // ============================================================
+        //  КНОПКА "ОТПРАВИТЬ" (первый клик, до капчи)
+        // ============================================================
+        string findSendJs =
+            "(function(){" +
+            "  var all = document.querySelectorAll('button, input[type=\"submit\"], input[type=\"button\"]');" +
+            "  for (var i = 0; i < all.length; i++) {" +
+            "    var el = all[i];" +
+            "    var t = (el.innerText || el.value || el.getAttribute('value') || '').trim().toLowerCase();" +
+            "    if (t === 'отправить' || t === 'send') {" +
+            "      el.id = 'aibot-send-btn';" +
+            "      return 'found';" +
+            "    }" +
+            "  }" +
+            "  return 'not_found';" +
+            "})()";
+
+        string markResult = browser.GetJs(findSendJs);
+
+        if (markResult != "found")
+        {
+            log("[" + recipient + "] ❌ кнопка Отправить не найдена");
+            errorCount++;
+            continue;
+        }
+
+        var elSend = browser.FindByCss("#aibot-send-btn");
+        if (elSend == null)
+        {
+            log("[" + recipient + "] ❌ кнопка Отправить не найдена по id");
+            errorCount++;
+            continue;
+        }
+
+        browser.ClickElWait(elSend, false);
+        wait(5);
+
+        // ============================================================
+        //  ПРОВЕРКА КАПЧИ (до 7 попыток)
+        // ============================================================
+        string captchaCheckJs =
+            "(function(){var img=document.querySelector('img.b-captcha__img'); " +
+            "if(img) return 'captcha'; return 'nocaptcha';})()";
+
+        string captchaResult = browser.GetJs(captchaCheckJs);
+
+        if (captchaResult != null && captchaResult.Contains("captcha"))
+        {
+            log("[" + recipient + "] 🔒 капча обнаружена, решаю...");
+
+            bool captchaSolved = false;
+            int captchaAttempts = 0;
+            const int maxCaptchaAttempts = 7;
+
+            while (captchaAttempts < maxCaptchaAttempts)
+            {
+                captchaAttempts++;
+
+                try
+                {
+                    var captchaSvc = new AiBotBrowser.Services.CaptchaService(ctx.RucaptchaKey);
+
+                    bool solved = captchaSvc.SolveImageText(
+                        browser,
+                        "img.b-captcha__img",
+                        "input[name=\"captcha_entered\"]");
+
+                    if (solved)
+                    {
+                        captchaSolved = true;
+                        log("[" + recipient + "] 🔑 капча: попытка " +
+                            captchaAttempts + " — ✅ решена");
+                        break;
+                    }
+                    else
+                    {
+                        log("[" + recipient + "] 🔑 капча: попытка " +
+                            captchaAttempts + " — ❌ не решена");
+                    }
+                }
+                catch (System.Exception captchaEx)
+                {
+                    log("[" + recipient + "] 🔑 капча: попытка " +
+                        captchaAttempts + " — ❌ ошибка: " + captchaEx.Message);
+                }
+
+                if (captchaAttempts < maxCaptchaAttempts)
+                    wait(2);
+            }
+
+            if (!captchaSolved)
+            {
+                log("[" + recipient + "] ❌ капча не решена после " +
+                    maxCaptchaAttempts + " попыток");
+                errorCount++;
+                continue;
+            }
+
+            wait(1);
+
+            // Повторный клик по кнопке отправки (после капчи)
+            var elSend2 = browser.FindByCss(
+                "input[name='doit'], button[name='doit'], button[type='submit']");
+
+            if (elSend2 != null)
+                browser.ClickElWait(elSend2, false);
+
+            wait(5);
+        }
+
+        // ============================================================
+        //  СОХРАНЕНИЕ ОТПРАВЛЕННОГО
+        // ============================================================
+        System.IO.File.AppendAllText(
+            sentFile,
+            recipient + "\r\n",
+            System.Text.Encoding.UTF8);
+
+        sentSet.Add(recipient);
+        sentCount++;
+
+        if (ctx.SetProgressAction != null)
+        {
+            string progressLabel =
+                "Отправлено: " + sentCount +
+                " / Ошибок: " + errorCount +
+                " / Всего: " + targetCount;
+
+            ctx.SetProgressAction.Invoke(
+                sentCount, targetCount, progressLabel);
+        }
+
+        log("[" + recipient + "] ✅ отправлено (всего " + sentCount +
+            ", ошибок " + errorCount + ")");
+    }
+    catch (System.Exception sendEx)
+    {
+        errorCount++;
+        log("[" + recipient + "] ❌ ошибка отправки: " + sendEx.Message);
+    }
+
+    // Пауза между письмами
+    if (sentCount < targetCount)
+    {
+        int delaySec = rnd.Next(25, 46);
+        wait(delaySec);
+    }
+}
+
+if (ctx.HideProgressAction != null)
+    ctx.HideProgressAction.Invoke();
+
+log("=== ГОТОВО. Отправлено: " + sentCount + ", ошибок: " + errorCount + " ===");
+return "Готово. Отправлено: " + sentCount + ", ошибок: " + errorCount;
