@@ -34,6 +34,18 @@
     if (!System.IO.File.Exists(ffmpegPath)) return "ERROR: ffmpeg.exe not found: " + ffmpegPath;
     System.IO.Directory.CreateDirectory(outFolder);
 
+    // ---- A. Чистка артефактов сцен от прошлых запусков ----
+    try
+    {
+        foreach (var f in System.IO.Directory.GetFiles(outFolder, "scene_*"))
+            try { System.IO.File.Delete(f); } catch { }
+        foreach (var f in System.IO.Directory.GetFiles(outFolder, "_seg*"))
+            try { System.IO.File.Delete(f); } catch { }
+        foreach (var f in System.IO.Directory.GetFiles(outFolder, "_list.txt"))
+            try { System.IO.File.Delete(f); } catch { }
+    }
+    catch { }
+
     var ci = System.Globalization.CultureInfo.InvariantCulture;
     const int MAX_ATTEMPTS = 5;
 
@@ -60,13 +72,13 @@
         catch (System.Exception e) { log("AI error: " + e.Message); return ""; }
     };
 
-    System.Func<string, double> getAudioDuration = (mp3) =>
+    System.Func<string, double> getMediaDuration = (path) =>
     {
         try
         {
             var psi = new System.Diagnostics.ProcessStartInfo
             {
-                FileName = ffmpegPath, Arguments = "-i \"" + mp3 + "\" -f null -",
+                FileName = ffmpegPath, Arguments = "-i \"" + path + "\" -f null -",
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true
             };
@@ -126,6 +138,21 @@
         return s;
     };
 
+    System.Func<string, string> textHash = (s) =>
+    {
+        try
+        {
+            using (var md5 = System.Security.Cryptography.MD5.Create())
+            {
+                byte[] h = md5.ComputeHash(System.Text.Encoding.UTF8.GetBytes(s ?? ""));
+                var sb = new System.Text.StringBuilder();
+                for (int i = 0; i < 6 && i < h.Length; i++) sb.Append(h[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+        catch { return "0"; }
+    };
+
     System.Func<string, string, double, string> buildHarness = (llmJs, imgJs, recDur) =>
     {
         string tpl = @"<!DOCTYPE html>
@@ -157,6 +184,7 @@ function __start(){
   if(rec){
     rec.ondataavailable=function(e){if(e.data&&e.data.size>0)chunks.push(e.data);};
     rec.onstop=function(){
+      if(window.__renderError){document.getElementById('status').textContent='err_final:'+window.__renderError;return;}
       var blob=new Blob(chunks,{type:'video/webm'});
       var fr=new FileReader();
       fr.onload=function(){window.__vid=fr.result;window.__renderDone=true;document.getElementById('status').textContent='done '+window.__vid.length;};
@@ -164,18 +192,30 @@ function __start(){
     };
     try{rec.start(1000);}catch(e){}
   }
+  // H. Стабильный цикл на setTimeout вместо requestAnimationFrame (headless не throttle-ит)
+  var errCount=0, lastErr='';
   function loop(){
     var el=(Date.now()-t0)/1000;
-    try{drawFrame(el);}catch(e){document.getElementById('status').textContent='err:'+e.message;}
+    try{drawFrame(el);errCount=0;}
+    catch(e){
+      errCount++;
+      lastErr=e.message||String(e);
+      document.getElementById('status').textContent='err:'+lastErr;
+      if(errCount>=5){
+        window.__renderError=lastErr;
+        if(rec&&rec.state==='recording'){try{rec.stop();}catch(e){}}
+        return;
+      }
+    }
     if(el>=DURATION){
       if(rec&&rec.state==='recording'){try{rec.stop();}catch(e){}}
       else if(!rec){window.__vid='';window.__renderDone=true;}
       return;
     }
-    requestAnimationFrame(loop);
+    setTimeout(loop, Math.max(1, Math.round(1000/__FPS__)));
   }
-  requestAnimationFrame(loop);
-  setTimeout(function(){if(!window.__renderDone){if(rec&&rec.state==='recording'){try{rec.stop();}catch(e){}}else{window.__renderDone=true;}}},(DURATION+8)*1000);
+  setTimeout(loop, 0);
+  setTimeout(function(){if(!window.__renderDone){if(rec&&rec.state==='recording'){try{rec.stop();}catch(e){}}else{window.__renderDone=true;}}},(DURATION+10)*1000);
 }
 function __boot(){
   if(SCENE_IMAGE){
@@ -230,309 +270,332 @@ else{__boot();}
     try { scenes = Newtonsoft.Json.Linq.JArray.Parse(planRaw.Substring(pa, pb - pa + 1)); } catch { }
     if (scenes == null || scenes.Count == 0) return "ERROR: пустой план";
 
-
-    // ===================== ШАГ 2. ПАРАЛЛЕЛЬНЫЙ РЕНДЕР ПО СЦЕНАМ =====================
+    // ===================== ШАГ 2. ПОСЛЕДОВАТЕЛЬНЫЙ РЕНДЕР ПО СЦЕНАМ =====================
     int sceneCount = scenes.Count;
-
-    // Результаты: ConcurrentDictionary<index, Dictionary<string,object>>
-    var results = new System.Collections.Concurrent.ConcurrentDictionary<int, System.Collections.Generic.Dictionary<string, object>>();
-    var browserLock = new object();
-    var tasks = new System.Collections.Generic.List<System.Threading.Tasks.Task>();
+    var orderedOk = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
 
     for (int si = 0; si < sceneCount; si++)
     {
+        if (ctx.Cancel.IsCancellationRequested) { log("Отмена — прекращаю обработку сцен"); break; }
+
         int sceneIndex = si + 1;
         var sc = scenes[si];
-        var task = System.Threading.Tasks.Task.Run(() =>
+        var r = new System.Collections.Generic.Dictionary<string, object>();
+        r["ok"] = false;
+        r["index"] = sceneIndex;
+
+        try
         {
-            var r = new System.Collections.Generic.Dictionary<string, object>();
-            r["ok"] = false;
-            r["index"] = sceneIndex;
-            try
+            string sceneText  = sc["text"] != null ? sc["text"].ToString() : "";
+            string imgPrompt  = sc["img_prompt"] != null ? sc["img_prompt"].ToString() : "";
+            string sceneTitle = sc["canvas_scene_title"] != null ? sc["canvas_scene_title"].ToString() : "";
+            bool useImage = false; try { useImage = sc["use_image"] != null && sc["use_image"].ToObject<bool>(); } catch { }
+            int wantDur = 6; try { if (sc["scene_duration"] != null) int.TryParse(sc["scene_duration"].ToString(), out wantDur); } catch { }
+            if (wantDur < 3) wantDur = 6;
+            if (string.IsNullOrWhiteSpace(sceneText)) sceneText = sceneTitle;
+            if (string.IsNullOrWhiteSpace(sceneText)) { log("Scene " + sceneIndex + ": пустой текст — пропуск"); continue; }
+
+            string h = textHash(sceneText + "|" + sceneIndex);
+            string mp3Path  = System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + "_" + h + ".mp3");
+            string pngPath  = System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + "_" + h + ".png");
+            string webmPath = System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + "_" + h + ".webm");
+
+            // ---- 1) TTS ПЕРВЫМ ----
+            bool ttsOk = false;
+            for (int att = 1; att <= MAX_ATTEMPTS && !ttsOk; att++)
             {
-                string sceneText  = sc["text"] != null ? sc["text"].ToString() : "";
-                string imgPrompt  = sc["img_prompt"] != null ? sc["img_prompt"].ToString() : "";
-                string sceneTitle = sc["canvas_scene_title"] != null ? sc["canvas_scene_title"].ToString() : "";
-                bool useImage = false; try { useImage = sc["use_image"] != null && sc["use_image"].ToObject<bool>(); } catch { }
-                int wantDur = 6; try { if (sc["scene_duration"] != null) int.TryParse(sc["scene_duration"].ToString(), out wantDur); } catch { }
-                if (wantDur < 3) wantDur = 6;
-                if (string.IsNullOrWhiteSpace(sceneText)) sceneText = sceneTitle;
-                if (string.IsNullOrWhiteSpace(sceneText)) { log("Scene " + sceneIndex + ": пустой текст — пропуск"); results[sceneIndex] = r; return; }
-
-                string mp3Path  = System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + ".mp3");
-                string pngPath  = System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + ".png");
-                string htmlPath = System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + ".html");
-                string webmPath = System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + ".webm");
-
-                // ---- TTS (с ретраями) ----
-                bool ttsOk = System.IO.File.Exists(mp3Path) && new System.IO.FileInfo(mp3Path).Length > 1000;
-                for (int att = 1; att <= MAX_ATTEMPTS && !ttsOk; att++)
+                if (ctx.Cancel.IsCancellationRequested) { log("TTS scene " + sceneIndex + ": отмена"); break; }
+                try { if (System.IO.File.Exists(mp3Path)) System.IO.File.Delete(mp3Path); } catch { }
+                try
                 {
+                    using (var c = new System.Net.Http.HttpClient())
+                    {
+                        c.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", ctx.AiApiKey);
+                        c.Timeout = System.TimeSpan.FromMinutes(3);
+                        var body = new { model = ttsModel, voice = ttsVoice, input = sceneText };
+                        var hc = new System.Net.Http.StringContent(Newtonsoft.Json.JsonConvert.SerializeObject(body), System.Text.Encoding.UTF8, "application/json");
+                        var rsp = c.PostAsync("https://api.aitunnel.ru/v1/audio/speech", hc).Result;
+                        if (rsp.IsSuccessStatusCode)
+                        {
+                            byte[] aud = rsp.Content.ReadAsByteArrayAsync().Result;
+                            if (aud != null && aud.Length > 1000)
+                            {
+                                System.IO.File.WriteAllBytes(mp3Path, aud);
+                                ttsOk = true;
+                            }
+                            else log("TTS scene " + sceneIndex + " попытка " + att + ": пустой ответ");
+                        }
+                        else log("TTS scene " + sceneIndex + " попытка " + att + " HTTP " + (int)rsp.StatusCode);
+                    }
+                }
+                catch (System.Exception e) { log("TTS scene " + sceneIndex + " попытка " + att + " ex: " + e.Message); }
+                if (!ttsOk && att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
+            }
+            if (!ttsOk) log("TTS scene " + sceneIndex + ": не удалось после " + MAX_ATTEMPTS + " попыток");
+
+            // ---- 2) Длина аудио -> длина канваса ----
+            double audioDur = ttsOk && System.IO.File.Exists(mp3Path) ? getMediaDuration(mp3Path) : 0;
+            if (audioDur < 1) audioDur = wantDur;
+            double recDur = audioDur + 0.8;
+
+            // ---- 3) Картинка ----
+            bool hasImage = false;
+            if (useImage && !string.IsNullOrWhiteSpace(imgPrompt))
+            {
+                for (int att = 1; att <= MAX_ATTEMPTS && !hasImage; att++)
+                {
+                    if (ctx.Cancel.IsCancellationRequested) break;
                     try
                     {
                         using (var c = new System.Net.Http.HttpClient())
                         {
                             c.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", ctx.AiApiKey);
                             c.Timeout = System.TimeSpan.FromMinutes(3);
-                            var body = new { model = ttsModel, voice = ttsVoice, input = sceneText };
+                            var body = new { model = imageModel, prompt = imgPrompt, size = "1024x1024", n = 1, quality = "low" };
                             var hc = new System.Net.Http.StringContent(Newtonsoft.Json.JsonConvert.SerializeObject(body), System.Text.Encoding.UTF8, "application/json");
-                            var rsp = c.PostAsync("https://api.aitunnel.ru/v1/audio/speech", hc).Result;
+                            var rsp = c.PostAsync("https://api.aitunnel.ru/v1/images/generations", hc).Result;
                             if (rsp.IsSuccessStatusCode)
                             {
-                                byte[] aud = rsp.Content.ReadAsByteArrayAsync().Result;
-                                if (aud != null && aud.Length > 1000)
+                                var jo = Newtonsoft.Json.Linq.JObject.Parse(rsp.Content.ReadAsStringAsync().Result);
+                                string b64 = jo["data"][0]["b64_json"] != null ? jo["data"][0]["b64_json"].ToString() : "";
+                                if (!string.IsNullOrWhiteSpace(b64))
                                 {
-                                    System.IO.File.WriteAllBytes(mp3Path, aud);
-                                    ttsOk = true;
+                                    byte[] pngBytes = System.Convert.FromBase64String(b64);
+                                    if (pngBytes != null && pngBytes.Length > 1000)
+                                    {
+                                        System.IO.File.WriteAllBytes(pngPath, pngBytes);
+                                        hasImage = true;
+                                    }
                                 }
-                                else log("TTS scene " + sceneIndex + " попытка " + att + ": пустой ответ");
                             }
-                            else log("TTS scene " + sceneIndex + " попытка " + att + " HTTP " + (int)rsp.StatusCode);
+                            else log("Image scene " + sceneIndex + " попытка " + att + " HTTP " + (int)rsp.StatusCode);
                         }
                     }
-                    catch (System.Exception e) { log("TTS scene " + sceneIndex + " попытка " + att + " ex: " + e.Message); }
-                    if (!ttsOk && att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
+                    catch (System.Exception e) { log("Image scene " + sceneIndex + " попытка " + att + " ex: " + e.Message); }
+                    if (!hasImage && att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
                 }
-                if (!ttsOk) log("TTS scene " + sceneIndex + ": не удалось после " + MAX_ATTEMPTS + " попыток");
+                if (!hasImage) log("Image scene " + sceneIndex + ": не удалось после " + MAX_ATTEMPTS + " попыток — рисуем процедурно");
+            }
 
-                double durSec = System.IO.File.Exists(mp3Path) ? getAudioDuration(mp3Path) : 0;
-                if (durSec < 2) durSec = wantDur;
-
-                // ---- Картинка (с ретраями) ----
-                bool hasImage = false;
-                if (useImage && !string.IsNullOrWhiteSpace(imgPrompt))
+            string imgJs = "null";
+            if (hasImage)
+            {
+                try
                 {
-                    for (int att = 1; att <= MAX_ATTEMPTS && !hasImage; att++)
+                    byte[] pngBytes = System.IO.File.ReadAllBytes(pngPath);
+                    imgJs = "'data:image/png;base64," + System.Convert.ToBase64String(pngBytes) + "'";
+                }
+                catch (System.Exception e) { log("img b64 scene " + sceneIndex + " ex: " + e.Message); imgJs = "null"; hasImage = false; }
+            }
+
+            // ---- 4) Промт канваса ----
+            string durStr = audioDur.ToString("0.00", ci);
+            string eText  = sceneText.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
+            string eTitle = sceneTitle.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
+
+            string canvasSystem =
+                "Ты — топовый motion/UI дизайнер, пишешь canvas 2D анимации на чистом JavaScript. " +
+                "Отвечай ТОЛЬКО кодом JavaScript (без HTML, без markdown, без ```), который можно вставить в <script>.";
+
+            string canvasUser =
+                "Напиши JavaScript ОДНОЙ сцены анимированного рекламного видео.\n\n" +
+                "ОБЯЗАТЕЛЬНЫЙ КОНТРАКТ:\n" +
+                "1. Определи ФУНКЦИЮ drawFrame(t) — t это секунды от начала сцены (0.." + durStr + ").\n" +
+                "2. Любое состояние (массивы частиц и т.п.) объявляй переменными ВЫШЕ drawFrame.\n" +
+                "3. drawFrame каждый кадр сам очищает/перерисовывает весь кадр (фон обязателен, без прозрачных дыр).\n" +
+                "4. НЕ создавай MediaRecorder, captureStream, requestAnimationFrame, не ставь таймеры остановки — это делает движок.\n" +
+                "5. Доступны готовые глобалы: g (ctx 2D), cv, W=" + videoWidth + ", H=" + videoHeight + ", TAU, clamp(v,a,b), lerp(a,b,t), rr(x,y,w,h,r) (скруглённый прямоугольник), IMG.\n\n" +
+                "БРАУЗЕР CHROMIUM 84: НЕ используй g.roundRect (есть rr()), CSS filter/backdrop-filter, createConicGradient. " +
+                "shadowBlur — только на единичных элементах, НЕ в массовых циклах.\n\n" +
+                (hasImage
+                    ? "В ЭТОЙ СЦЕНЕ IMG — уже ЗАГРУЖЕННАЯ картинка 1024x1024 (HTMLImageElement). " +
+                      "Активно используй её как часть кадра: фон с затемняющим градиентом сверху для читаемости текста, либо объект с эффектом ken-burns (медленный зум+сдвиг), параллакс или маска. " +
+                      "Рисуй через g.drawImage(IMG, sx,sy,sw,sh, dx,dy,dw,dh), вписывай с сохранением пропорций (cover). Не растягивай искажая.\n\n"
+                    : "В ЭТОЙ СЦЕНЕ IMG === null — рисуй всё процедурно (градиенты, формы, частицы, геометрия).\n\n") +
+                "СОДЕРЖАНИЕ СЦЕНЫ:\n" +
+                "Заголовок: " + eTitle + "\n" +
+                "Смысл/озвучка (для настроения, НЕ выводи целиком): " + eText + "\n" +
+                "Длительность: " + durStr + " сек.\n\n" +
+                "СТИЛЬ: дорого, технологично, кинематографично. Постоянное движение, easing, плавные появления. " +
+                "Крупный ЧИТАЕМЫЙ текст (главный ~8-11% высоты = " + (int)(videoHeight * 0.1) + "px), 1 главная короткая фраза + максимум 1 подстрока. " +
+                "Проверяй ширину через g.measureText и держи текст внутри 8%..92% ширины, не допускай обрезки у краёв. " +
+                "Цветовая атмосфера пусть соответствует смыслу сцены. Если рисуешь курсор — плавно (easeInOutCubic), без sin/cos траекторий.\n\n" +
+                "ВЕРНИ ТОЛЬКО JAVASCRIPT, начиная с объявления переменных/функций. Первой строкой НЕ пиши ничего кроме кода.";
+
+            string llmJs = "";
+            bool sceneRendered = false;
+            string lastError = "";
+
+            for (int att = 1; att <= MAX_ATTEMPTS && !sceneRendered; att++)
+            {
+                if (ctx.Cancel.IsCancellationRequested) { lastError = "cancelled"; break; }
+
+                log("Scene " + sceneIndex + ": генерация канваса, попытка " + att + "/" + MAX_ATTEMPTS);
+
+                string htmlPathAtt = System.IO.Path.Combine(outFolder,
+                    "scene_" + sceneIndex + "_" + h + "_att" + att + ".html");
+                string webmPathAtt = System.IO.Path.Combine(outFolder,
+                    "scene_" + sceneIndex + "_" + h + "_att" + att + ".webm");
+                try { if (System.IO.File.Exists(webmPathAtt)) System.IO.File.Delete(webmPathAtt); } catch { }
+
+                string retryHint = "";
+                if (att > 1 && !string.IsNullOrEmpty(lastError))
+                {
+                    retryHint = "\n\nВАЖНО — ПРЕДЫДУЩАЯ ПОПЫТКА НЕ СРАБОТАЛА: " + lastError +
+                                "\nИсправь это. Не повторяй тот же код. Убедись, что drawFrame(t) определена, " +
+                                "не использует g.roundRect (используй rr()), не создаёт MediaRecorder/captureStream/requestAnimationFrame, " +
+                                "и не падает при t=0 и t=" + durStr + ".";
+                }
+
+                string rawJs = cleanJs(askAi(canvasSystem, canvasUser + retryHint));
+                if (string.IsNullOrWhiteSpace(rawJs) || rawJs.IndexOf("drawFrame", System.StringComparison.Ordinal) < 0)
+                {
+                    lastError = "нет drawFrame в ответе LLM";
+                    log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
+                    try { System.IO.File.WriteAllText(System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + "_raw_" + att + ".txt"), rawJs ?? "", System.Text.Encoding.UTF8); } catch { }
+                    if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
+                    continue;
+                }
+                llmJs = rawJs;
+
+                string sceneHtml = buildHarness(llmJs, imgJs, recDur);
+                System.IO.File.WriteAllText(htmlPathAtt, sceneHtml, System.Text.Encoding.UTF8);
+
+                // ---- Навигация и ожидание ----
+                bool done = false;
+                bool extractOk = false;
+                string lenStr = null;
+                long total = 0;
+                var sb = new System.Text.StringBuilder();
+                bool cancelled = false;
+
+                try
+                {
+                    try { browser.Navigate("about:blank"); System.Threading.Thread.Sleep(100); } catch { }
+                    try { browser.GetJs("try{window.__vid='';window.__renderDone=true;}catch(e){}"); } catch { }
+
+                    browser.Navigate("file:///" + htmlPathAtt.Replace("\\", "/"));
+
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    long maxWaitMs = (long)((recDur + 25) * 1000);
+                    while (sw.ElapsedMilliseconds < maxWaitMs)
                     {
+                        if (ctx.Cancel.IsCancellationRequested) { cancelled = true; break; }
                         try
                         {
-                            using (var c = new System.Net.Http.HttpClient())
+                            string flag = browser.GetJs("(window.__renderDone===true?'yes':(window.__renderError?('err:'+window.__renderError):'no'))");
+                            if (flag != null && flag.Contains("yes")) { done = true; break; }
+                            if (flag != null && flag.StartsWith("err:"))
                             {
-                                c.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", ctx.AiApiKey);
-                                c.Timeout = System.TimeSpan.FromMinutes(3);
-                                var body = new { model = imageModel, prompt = imgPrompt, size = "1024x1024", n = 1, quality = "low" };
-                                var hc = new System.Net.Http.StringContent(Newtonsoft.Json.JsonConvert.SerializeObject(body), System.Text.Encoding.UTF8, "application/json");
-                                var rsp = c.PostAsync("https://api.aitunnel.ru/v1/images/generations", hc).Result;
-                                if (rsp.IsSuccessStatusCode)
-                                {
-                                    var jo = Newtonsoft.Json.Linq.JObject.Parse(rsp.Content.ReadAsStringAsync().Result);
-                                    string b64 = jo["data"][0]["b64_json"] != null ? jo["data"][0]["b64_json"].ToString() : "";
-                                    if (!string.IsNullOrWhiteSpace(b64))
-                                    {
-                                        byte[] pngBytes = System.Convert.FromBase64String(b64);
-                                        if (pngBytes != null && pngBytes.Length > 1000)
-                                        {
-                                            System.IO.File.WriteAllBytes(pngPath, pngBytes);
-                                            hasImage = true;
-                                        }
-                                    }
-                                }
-                                else log("Image scene " + sceneIndex + " попытка " + att + " HTTP " + (int)rsp.StatusCode);
+                                lastError = "js error: " + flag.Substring(4);
+                                break;
                             }
                         }
-                        catch (System.Exception e) { log("Image scene " + sceneIndex + " попытка " + att + " ex: " + e.Message); }
-                        if (!hasImage && att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
-                    }
-                    if (!hasImage) log("Image scene " + sceneIndex + ": не удалось после " + MAX_ATTEMPTS + " попыток — рисуем процедурно");
-                }
-
-                // ---- data-URI ----
-                string imgJs = "null";
-                if (hasImage)
-                {
-                    try
-                    {
-                        byte[] pngBytes = System.IO.File.ReadAllBytes(pngPath);
-                        imgJs = "'data:image/png;base64," + System.Convert.ToBase64String(pngBytes) + "'";
-                    }
-                    catch (System.Exception e) { log("img b64 scene " + sceneIndex + " ex: " + e.Message); imgJs = "null"; hasImage = false; }
-                }
-
-                // ---- Промт канваса ----
-                string durStr = durSec.ToString("0.00", ci);
-                string eText  = sceneText.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
-                string eTitle = sceneTitle.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
-
-                string canvasSystem =
-                    "Ты — топовый motion/UI дизайнер, пишешь canvas 2D анимации на чистом JavaScript. " +
-                    "Отвечай ТОЛЬКО кодом JavaScript (без HTML, без markdown, без ```), который можно вставить в <script>.";
-
-                string canvasUser =
-                    "Напиши JavaScript ОДНОЙ сцены анимированного рекламного видео.\n\n" +
-                    "ОБЯЗАТЕЛЬНЫЙ КОНТРАКТ:\n" +
-                    "1. Определи ФУНКЦИЮ drawFrame(t) — t это секунды от начала сцены (0.." + durStr + ").\n" +
-                    "2. Любое состояние (массивы частиц и т.п.) объявляй переменными ВЫШЕ drawFrame.\n" +
-                    "3. drawFrame каждый кадр сам очищает/перерисовывает весь кадр (фон обязателен, без прозрачных дыр).\n" +
-                    "4. НЕ создавай MediaRecorder, captureStream, requestAnimationFrame, не ставь таймеры остановки — это делает движок.\n" +
-                    "5. Доступны готовые глобалы: g (ctx 2D), cv, W=" + videoWidth + ", H=" + videoHeight + ", TAU, clamp(v,a,b), lerp(a,b,t), rr(x,y,w,h,r) (скруглённый прямоугольник), IMG.\n\n" +
-                    "БРАУЗЕР CHROMIUM 84: НЕ используй g.roundRect (есть rr()), CSS filter/backdrop-filter, createConicGradient. " +
-                    "shadowBlur — только на единичных элементах, НЕ в массовых циклах.\n\n" +
-                    (hasImage
-                        ? "В ЭТОЙ СЦЕНЕ IMG — уже ЗАГРУЖЕННАЯ картинка 1024x1024 (HTMLImageElement). " +
-                          "Активно используй её как часть кадра: фон с затемняющим градиентом сверху для читаемости текста, либо объект с эффектом ken-burns (медленный зум+сдвиг), параллакс или маска. " +
-                          "Рисуй через g.drawImage(IMG, sx,sy,sw,sh, dx,dy,dw,dh), вписывай с сохранением пропорций (cover). Не растягивай искажая.\n\n"
-                        : "В ЭТОЙ СЦЕНЕ IMG === null — рисуй всё процедурно (градиенты, формы, частицы, геометрия).\n\n") +
-                    "СОДЕРЖАНИЕ СЦЕНЫ:\n" +
-                    "Заголовок: " + eTitle + "\n" +
-                    "Смысл/озвучка (для настроения, НЕ выводи целиком): " + eText + "\n" +
-                    "Длительность: " + durStr + " сек.\n\n" +
-                    "СТИЛЬ: дорого, технологично, кинематографично. Постоянное движение, easing, плавные появления. " +
-                    "Крупный ЧИТАЕМЫЙ текст (главный ~8-11% высоты = " + (int)(videoHeight * 0.1) + "px), 1 главная короткая фраза + максимум 1 подстрока. " +
-                    "Проверяй ширину через g.measureText и держи текст внутри 8%..92% ширины, не допускай обрезки у краёв. " +
-                    "Цветовая атмосфера пусть соответствует смыслу сцены. Если рисуешь курсор — плавно (easeInOutCubic), без sin/cos траекторий.\n\n" +
-                    "ВЕРНИ ТОЛЬКО JAVASCRIPT, начиная с объявления переменных/функций. Первой строкой НЕ пиши ничего кроме кода.";
-
-                double targetDur = System.Math.Max(durSec, (double)wantDur);
-                double recDur = targetDur + 0.6;
-
-                string llmJs = "";
-                bool sceneRendered = false;
-                string lastError = "";
-
-                for (int att = 1; att <= MAX_ATTEMPTS && !sceneRendered; att++)
-                {
-                    log("Scene " + sceneIndex + ": генерация канваса, попытка " + att + "/" + MAX_ATTEMPTS);
-
-                    string rawJs = cleanJs(askAi(canvasSystem, canvasUser));
-                    if (string.IsNullOrWhiteSpace(rawJs) || rawJs.IndexOf("drawFrame", System.StringComparison.Ordinal) < 0)
-                    {
-                        lastError = "нет drawFrame в ответе LLM";
-                        log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
-                        try { System.IO.File.WriteAllText(System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + "_raw_" + att + ".txt"), rawJs ?? "", System.Text.Encoding.UTF8); } catch { }
-                        if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
-                        continue;
-                    }
-                    llmJs = rawJs;
-
-                    string sceneHtml = buildHarness(llmJs, imgJs, recDur);
-                    System.IO.File.WriteAllText(htmlPath, sceneHtml, System.Text.Encoding.UTF8);
-
-                    // ---- Рендер в браузере: общий browser, доступ сериализован lock ----
-                    bool done = false;
-                    string lenStr = null;
-                    try
-                    {
-                        lock (browserLock)
-                        {
-                            browser.Navigate("file:///" + htmlPath.Replace("\\", "/"));
-                            var sw = System.Diagnostics.Stopwatch.StartNew();
-                            long maxWaitMs = (long)((recDur + 20) * 1000);
-                            while (sw.ElapsedMilliseconds < maxWaitMs)
-                            {
-                                try { ctx.Cancel.ThrowIfCancellationRequested(); } catch { break; }
-                                try
-                                {
-                                    string flag = browser.GetJs("(window.__renderDone===true?'yes':'no')");
-                                    if (flag != null && flag.Contains("yes")) { done = true; break; }
-                                }
-                                catch { }
-                                System.Threading.Thread.Sleep(50);
-                            }
-                            if (done)
-                            {
-                                try { lenStr = browser.GetJs("(typeof window.__vid==='string'?String(window.__vid.length):'0')"); } catch { }
-                            }
-                        }
-                    }
-                    catch (System.Exception e)
-                    {
-                        lastError = "browser ex: " + e.Message;
-                        log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
-                        if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
-                        continue;
+                        catch { }
+                        System.Threading.Thread.Sleep(80);
                     }
 
-                    if (!done)
+                    if (done)
                     {
-                        lastError = "таймаут рендера";
-                        log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
-                        try { System.IO.File.WriteAllText(System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + "_raw_" + att + ".txt"), llmJs, System.Text.Encoding.UTF8); } catch { }
-                        if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
-                        continue;
-                    }
-
-                    // ---- Извлечение base64 webm по частям (под тем же lock) ----
-                    try
-                    {
-                        long total = 0; long.TryParse((lenStr ?? "0").Trim(), out total);
+                        try { lenStr = browser.GetJs("(typeof window.__vid==='string'?String(window.__vid.length):'0')"); } catch { }
+                        long.TryParse((lenStr ?? "0").Trim(), out total);
                         if (total > 100)
                         {
-                            var sb = new System.Text.StringBuilder();
-                            lock (browserLock)
+                            for (long off = 0; off < total; off += chunkSize)
                             {
-                                for (long off = 0; off < total; off += chunkSize)
+                                if (ctx.Cancel.IsCancellationRequested) { cancelled = true; break; }
+                                long end = System.Math.Min(off + chunkSize, total);
+                                string part = null;
+                                for (int at = 0; at < 5 && part == null; at++)
                                 {
-                                    long end = System.Math.Min(off + chunkSize, total);
-                                    string part = null;
-                                    for (int at = 0; at < 5 && part == null; at++)
-                                    {
-                                        try { part = browser.GetJs("String((window.__vid||'').substring(" + off + "," + end + "))"); } catch { }
-                                        if (part == null) System.Threading.Thread.Sleep(50);
-                                    }
-                                    sb.Append(part ?? "");
+                                    try { part = browser.GetJs("String((window.__vid||'').substring(" + off + "," + end + "))"); } catch { }
+                                    if (part == null) System.Threading.Thread.Sleep(50);
                                 }
+                                sb.Append(part ?? "");
                             }
-                            string dataUrl = sb.ToString();
-                            int comma = dataUrl.IndexOf(',');
-                            string b64 = comma >= 0 ? dataUrl.Substring(comma + 1) : dataUrl;
-                            int pad = b64.Length % 4; if (pad != 0) b64 += new string('=', 4 - pad);
-                            byte[] webmBytes = System.Convert.FromBase64String(b64);
-                            if (webmBytes == null || webmBytes.Length < 1000)
-                            {
-                                lastError = "webm слишком мал (" + (webmBytes == null ? 0 : webmBytes.Length) + " B)";
-                                log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
-                                if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
-                                continue;
-                            }
-                            System.IO.File.WriteAllBytes(webmPath, webmBytes);
-                            r["ok"] = true;
-                            r["webm"] = webmPath;
-                            r["mp3"] = System.IO.File.Exists(mp3Path) ? mp3Path : "";
-                            r["dur"] = durSec;
-                            log("Scene " + sceneIndex + " ok (попытка " + att + "): " + new System.IO.FileInfo(webmPath).Length + " B, " + durStr + "s, img=" + hasImage);
-                            sceneRendered = true;
+                            if (!cancelled && sb.Length == total) extractOk = true;
                         }
-                        else
-                        {
-                            lastError = "window.__vid пусто";
-                            log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
-                            try { System.IO.File.WriteAllText(System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + "_raw_" + att + ".txt"), llmJs, System.Text.Encoding.UTF8); } catch { }
-                            if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
-                        }
-                    }
-                    catch (System.Exception e)
-                    {
-                        lastError = "extract ex: " + e.Message;
-                        log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
-                        if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
                     }
                 }
+                catch (System.Exception e)
+                {
+                    lastError = "browser ex: " + e.Message;
+                    log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
+                    if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
+                    continue;
+                }
 
-                if (!sceneRendered)
-                    log("Scene " + sceneIndex + ": НЕ отрисована после " + MAX_ATTEMPTS + " попыток (" + lastError + ") — пропуск");
+                if (cancelled) { lastError = "cancelled"; log("Scene " + sceneIndex + " попытка " + att + ": отмена"); break; }
+
+                if (!done)
+                {
+                    if (string.IsNullOrEmpty(lastError)) lastError = "таймаут рендера";
+                    log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
+                    try { System.IO.File.WriteAllText(System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + "_raw_" + att + ".txt"), llmJs, System.Text.Encoding.UTF8); } catch { }
+                    if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
+                    continue;
+                }
+
+                if (!extractOk)
+                {
+                    lastError = "base64 extract incomplete (" + sb.Length + "/" + total + ")";
+                    log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
+                    try { System.IO.File.WriteAllText(System.IO.Path.Combine(outFolder, "scene_" + sceneIndex + "_raw_" + att + ".txt"), llmJs, System.Text.Encoding.UTF8); } catch { }
+                    if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
+                    continue;
+                }
+
+                try
+                {
+                    string dataUrl = sb.ToString();
+                    int comma = dataUrl.IndexOf(',');
+                    string b64 = comma >= 0 ? dataUrl.Substring(comma + 1) : dataUrl;
+                    int pad = b64.Length % 4; if (pad != 0) b64 += new string('=', 4 - pad);
+                    byte[] webmBytes = System.Convert.FromBase64String(b64);
+                    if (webmBytes == null || webmBytes.Length < 1000)
+                    {
+                        lastError = "webm слишком мал (" + (webmBytes == null ? 0 : webmBytes.Length) + " B)";
+                        log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
+                        if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
+                        continue;
+                    }
+                    System.IO.File.WriteAllBytes(webmPathAtt, webmBytes);
+
+                    try { if (System.IO.File.Exists(webmPath)) System.IO.File.Delete(webmPath); } catch { }
+                    System.IO.File.Copy(webmPathAtt, webmPath);
+
+                    r["ok"] = true;
+                    r["webm"] = webmPath;
+                    r["mp3"] = ttsOk && System.IO.File.Exists(mp3Path) ? mp3Path : "";
+                    r["audioDur"] = audioDur;
+                    r["hasAudio"] = ttsOk && System.IO.File.Exists(mp3Path);
+                    r["hash"] = h;
+                    log("Scene " + sceneIndex + " ok (попытка " + att + "): h=" + h + " " + new System.IO.FileInfo(webmPathAtt).Length + " B, audio=" + audioDur.ToString("0.00", ci) + "s, rec=" + recDur.ToString("0.00", ci) + "s, img=" + hasImage);
+                    sceneRendered = true;
+                }
+                catch (System.Exception e)
+                {
+                    lastError = "extract ex: " + e.Message;
+                    try { if (System.IO.File.Exists(webmPathAtt)) System.IO.File.Delete(webmPathAtt); } catch { }
+                    log("Scene " + sceneIndex + " попытка " + att + ": " + lastError);
+                    if (att < MAX_ATTEMPTS) System.Threading.Thread.Sleep(2000);
+                }
             }
-            catch (System.Exception ex)
-            {
-                log("Scene " + sceneIndex + " fatal: " + ex.Message);
-            }
-            results[sceneIndex] = r;
-        });
-        tasks.Add(task);
+
+            if (!sceneRendered)
+                log("Scene " + sceneIndex + ": НЕ отрисована после " + MAX_ATTEMPTS + " попыток (" + lastError + ") — пропуск");
+        }
+        catch (System.Exception ex)
+        {
+            log("Scene " + sceneIndex + " fatal: " + ex.Message);
+        }
+
+        if (r.ContainsKey("ok") && (bool)r["ok"]) orderedOk.Add(r);
     }
 
-    System.Threading.Tasks.Task.WaitAll(tasks.ToArray());
-
-    // ===================== ШАГ 3. СБОРКА =====================
-    // Порядок сцен — по индексу, а не по завершению потоков.
-    var orderedOk = new System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object>>();
-    for (int i = 1; i <= sceneCount; i++)
-    {
-        System.Collections.Generic.Dictionary<string, object> r;
-        if (results.TryGetValue(i, out r) && r != null && r.ContainsKey("ok") && (bool)r["ok"])
-            orderedOk.Add(r);
-    }
     if (orderedOk.Count == 0) return "ERROR: ни одной сцены не отрисовано";
 
+    // ===================== ШАГ 3. СБОРКА =====================
     string segDir = System.IO.Path.Combine(outFolder, "_seg");
     System.IO.Directory.CreateDirectory(segDir);
     var listLines = new System.Collections.Generic.List<string>();
@@ -543,29 +606,34 @@ else{__boot();}
         var sr = orderedOk[i];
         string webmPath = sr["webm"].ToString();
         string mp3 = sr["mp3"] != null ? sr["mp3"].ToString() : "";
-        double durSec = sr["dur"] != null ? System.Convert.ToDouble(sr["dur"]) : 3;
+        bool hasMp3 = sr.ContainsKey("hasAudio") && sr["hasAudio"] is bool && (bool)sr["hasAudio"]
+                      && !string.IsNullOrEmpty(mp3) && System.IO.File.Exists(mp3);
+        double audioDur = sr["audioDur"] != null ? System.Convert.ToDouble(sr["audioDur"]) : 3;
+        if (audioDur < 1) audioDur = 3;
+        string hh = sr.ContainsKey("hash") && sr["hash"] != null ? sr["hash"].ToString() : "";
+
+        string dStr = audioDur.ToString("0.000", ci);
+        string tpadDur = (audioDur + 1.0).ToString("0.000", ci);
+        string vf = "tpad=stop_mode=clone:stop_duration=" + tpadDur;
+
         string seg = System.IO.Path.Combine(segDir, "seg_" + (i + 1) + ".mp4");
-        bool hasMp3 = !string.IsNullOrEmpty(mp3) && System.IO.File.Exists(mp3);
-        double segDur = durSec;
-        try
-        {
-            double vdur = getAudioDuration(webmPath);
-            if (vdur > segDur) segDur = vdur;
-        }
-        catch { }
-        if (segDur < 1) segDur = 3;
-        string dStr = segDur.ToString("0.000", ci);
 
         string args = hasMp3
-            ? "-y -i \"" + webmPath + "\" -i \"" + mp3 + "\" -map 0:v:0 -map 1:a:0 " +
+            ? "-y -i \"" + webmPath + "\" -i \"" + mp3 + "\" " +
+              "-map 0:v:0 -map 1:a:0 " +
+              "-vf \"" + vf + "\" " +
               "-c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p -r " + videoFps + " -fps_mode cfr " +
-              "-c:a aac -b:a 160k -ar 44100 -t " + dStr + " -movflags +faststart \"" + seg + "\""
-            : "-y -i \"" + webmPath + "\" -f lavfi -t " + dStr + " -i anullsrc=r=44100:cl=stereo -map 0:v:0 -map 1:a:0 " +
+              "-c:a aac -b:a 160k -ar 44100 " +
+              "-shortest -movflags +faststart \"" + seg + "\""
+            : "-y -i \"" + webmPath + "\" -f lavfi -t " + dStr + " -i anullsrc=r=44100:cl=stereo " +
+              "-map 0:v:0 -map 1:a:0 " +
+              "-vf \"" + vf + "\" " +
               "-c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p -r " + videoFps + " -fps_mode cfr " +
-              "-c:a aac -b:a 160k -ar 44100 -t " + dStr + " -movflags +faststart \"" + seg + "\"";
+              "-c:a aac -b:a 160k -ar 44100 " +
+              "-shortest -movflags +faststart \"" + seg + "\"";
 
-        runFfmpeg(args, "seg " + (i + 1));
-        if (System.IO.File.Exists(seg) && new System.IO.FileInfo(seg).Length > 0)
+        runFfmpeg(args, "seg " + (i + 1) + " h=" + hh);
+        if (System.IO.File.Exists(seg) && new System.IO.FileInfo(seg).Length > 1000)
         {
             listLines.Add("file '" + seg.Replace("\\", "/").Replace("'", "'\\''") + "'");
             built++;
@@ -577,12 +645,11 @@ else{__boot();}
     System.IO.File.WriteAllText(listFile, string.Join("\n", listLines), new System.Text.UTF8Encoding(false));
     string finalMp4 = System.IO.Path.Combine(outFolder, baseName + ".mp4");
 
-    runFfmpeg("-y -f concat -safe 0 -i \"" + listFile + "\" -c copy -movflags +faststart \"" + finalMp4 + "\"", "concat-copy");
-    if (!System.IO.File.Exists(finalMp4) || new System.IO.FileInfo(finalMp4).Length < 1024)
-        runFfmpeg("-y -f concat -safe 0 -i \"" + listFile + "\" -c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p -r " + videoFps +
-                  " -c:a aac -b:a 160k -ar 44100 -movflags +faststart \"" + finalMp4 + "\"", "concat-reenc");
+    runFfmpeg("-y -f concat -safe 0 -i \"" + listFile + "\" " +
+              "-c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p -r " + videoFps + " " +
+              "-c:a aac -b:a 160k -ar 44100 -movflags +faststart \"" + finalMp4 + "\"", "concat-reenc");
 
-    if (!System.IO.File.Exists(finalMp4) || new System.IO.FileInfo(finalMp4).Length == 0)
+    if (!System.IO.File.Exists(finalMp4) || new System.IO.FileInfo(finalMp4).Length < 1024)
         return "ERROR: финальный mp4 не создан";
 
     try
